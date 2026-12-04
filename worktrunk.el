@@ -209,9 +209,9 @@ Called with one string argument: the `wt' subcommand."
   "Run PROGRAM with ARGS in the `shell-mode' BUFFER."
   (require 'shell)
   (let ((process-connection-type t))
+    (apply #'make-comint-in-buffer "worktrunk" buffer program nil args)
     (with-current-buffer buffer
-      (shell-mode))
-    (apply #'make-comint-in-buffer "worktrunk" buffer program nil args)))
+      (shell-mode))))
 
 (defun worktrunk--run-term (buffer program args)
   "Run PROGRAM with ARGS in the `term-mode' BUFFER."
