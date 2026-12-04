@@ -28,6 +28,8 @@
 (require 'cl-lib)
 (require 'cort)
 (require 'worktrunk)
+(require 'shell)
+(require 'term)
 
 (cort-deftest worktrunk/shell-command
   '((:string=
@@ -153,7 +155,8 @@ printf '%s' \"$PWD/target with spaces\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\""
       (unwind-protect
           (save-window-excursion
             (setq terminal (worktrunk-switch branch))
-            (worktrunk-test--wait (get-buffer-process terminal))
+            (when-let* ((process (get-buffer-process terminal)))
+              (worktrunk-test--wait process))
             (let ((dired-buffer (window-buffer (selected-window))))
               (unwind-protect
                   (list (buffer-local-value 'major-mode dired-buffer)
@@ -173,6 +176,48 @@ printf '%s' \"$PWD/target with spaces\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\""
 (cort-deftest worktrunk/terminal-switch
   '((:equal (worktrunk-test--switch 'shell) '(dired-mode t "feat/a'!$" nil))
     (:equal (worktrunk-test--switch 'term) '(dired-mode t "feat/a'!$" nil))))
+
+(defun worktrunk-test--switch-during-hook (backend hook)
+  "Run the switch test with BACKEND, allowing HOOK to drain the process."
+  (let ((ran nil))
+    (cl-progv (list hook)
+        (list (list (lambda ()
+                      (setq ran t)
+                      (when-let* ((process (get-buffer-process (current-buffer))))
+                        (worktrunk-test--wait process)))))
+      (let ((result (worktrunk-test--switch backend)))
+        (cons ran result)))))
+
+(cort-deftest worktrunk/fast-terminal-exit
+  '((:equal
+     (worktrunk-test--switch-during-hook 'shell 'shell-mode-hook)
+     '(t dired-mode t "feat/a'!$" nil))
+    (:equal
+     (worktrunk-test--switch-during-hook 'shell 'comint-exec-hook)
+     '(t dired-mode t "feat/a'!$" nil))
+    (:equal
+     (worktrunk-test--switch-during-hook 'term 'term-mode-hook)
+     '(t dired-mode t "feat/a'!$" nil))))
+
+(cort-deftest worktrunk/list-stale-target
+  '((:equal
+     (let ((path (make-temp-file "worktrunk-stale " t)))
+       (unwind-protect
+           (with-temp-buffer
+             (worktrunk-list-mode)
+             (setq tabulated-list-entries
+                   (list (worktrunk-list--entry
+                          `((branch . "topic") (path . ,path)))))
+             (tabulated-list-print)
+             (goto-char (point-min))
+             (let ((target (worktrunk-list--current-target)))
+               (delete-directory path)
+               (list (equal target path)
+                     (condition-case err
+                         (worktrunk-list--current-target)
+                       (user-error (error-message-string err))))))
+         (when (file-directory-p path) (delete-directory path))))
+     '(t "Worktree moved or removed (press g to refresh)"))))
 
 (cort-deftest worktrunk/terminal-cancel
   '((:equal

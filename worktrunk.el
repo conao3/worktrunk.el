@@ -149,7 +149,9 @@ Called with one string argument: the `wt' subcommand."
           (with-current-buffer buffer
             (setq default-directory directory))
           (pop-to-buffer buffer)
-          (funcall handler buffer program (cons subcommand args))
+          (with-current-buffer buffer
+            (delay-mode-hooks
+              (funcall handler buffer program (cons subcommand args))))
           (let* ((process (get-buffer-process buffer))
                  (sentinel (process-sentinel process)))
             (set-process-sentinel
@@ -158,8 +160,9 @@ Called with one string argument: the `wt' subcommand."
                          (worktrunk--terminal-finished
                           proc event sentinel subcommand directive))))
             (with-current-buffer buffer
-              (add-hook 'kill-buffer-hook #'worktrunk--cancel-terminal nil t))
-            (setq started t))
+              (add-hook 'kill-buffer-hook #'worktrunk--cancel-terminal nil t)
+              (setq started t)
+              (run-mode-hooks)))
           buffer)
       (unless started
         (when (buffer-live-p buffer)
@@ -203,15 +206,18 @@ Called with one string argument: the `wt' subcommand."
           (setq default-directory (file-name-as-directory destination)))
         (when (and (equal subcommand "switch")
                    (eq (window-buffer (selected-window)) buffer))
-          (dired destination)))))))
+          (save-current-buffer
+            (dired destination))))))))
 
 (defun worktrunk--run-shell (buffer program args)
   "Run PROGRAM with ARGS in the `shell-mode' BUFFER."
   (require 'shell)
   (let ((process-connection-type t))
-    (apply #'make-comint-in-buffer "worktrunk" buffer program nil args)
+    (let (comint-exec-hook)
+      (apply #'make-comint-in-buffer "worktrunk" buffer program nil args))
     (with-current-buffer buffer
-      (shell-mode))))
+      (shell-mode)
+      (run-mode-hooks 'comint-exec-hook))))
 
 (defun worktrunk--run-term (buffer program args)
   "Run PROGRAM with ARGS in the `term-mode' BUFFER."
@@ -431,9 +437,12 @@ TARGET defaults to the repository's default branch."
       (user-error "No worktree at point")))
 
 (defun worktrunk-list--current-target ()
-  "Return a branch or detached worktree path on the current line."
-  (let ((id (worktrunk-list--current-id)))
-    (or (car id) (cdr id) (user-error "No worktree target at point"))))
+  "Return the worktree path or branch on the current line."
+  (let* ((id (worktrunk-list--current-id))
+         (path (cdr id)))
+    (when (and path (not (file-directory-p path)))
+      (user-error "Worktree moved or removed (press g to refresh)"))
+    (or path (car id) (user-error "No worktree target at point"))))
 
 (defun worktrunk-list-switch ()
   "Switch to the worktree on the current line."
