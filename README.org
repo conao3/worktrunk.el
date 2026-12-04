@@ -34,8 +34,9 @@ worktrunk.el wraps the =wt= subcommands (=switch=, =list=, =remove=,
 =merge=, =step ...=) so they can be driven from inside Emacs.
 Read-only data (the worktree list, branch completion candidates) is
 fetched via =wt list --format=json= and consumed directly in Lisp.
-Interactive subcommands run in an Emacs terminal buffer; the terminal
-implementation is selectable.
+Interactive subcommands run in a fresh Emacs terminal buffer. The
+terminal output remains available after the command exits. A successful
+switch opens the destination in Dired if its terminal is still selected.
 
 * Install
 =wt= itself must be installed and on =PATH=. Then install =worktrunk.el=
@@ -57,7 +58,7 @@ Default keybindings:
 | Key   | Command                  | Description                                    |
 |-------+--------------------------+------------------------------------------------|
 | =RET= | =worktrunk-list-find-file= | Open the worktree path with =dired=          |
-| =s=   | =worktrunk-list-switch=    | Switch to the worktree (runs =wt switch=)    |
+| =s=   | =worktrunk-list-switch=    | Switch to the worktree and open it in Dired   |
 | =c=   | =worktrunk-create=         | Create a new branch + worktree               |
 | =D=   | =worktrunk-list-remove=    | Remove the worktree (runs =wt remove=)       |
 | =m=   | =worktrunk-list-merge=     | Merge the worktree into the default branch   |
@@ -135,7 +136,7 @@ Below operation flow is recommended.
   # <edit loop>
   emacs worktrunk.el             # Edit something you want
 
-  make test                         # Test worktrunk
+  make check                        # Build, lint and test worktrunk
   git commit -am "brabra"           # Commit (auto-run test before commit)
   # </edit loop>
 
