@@ -49,9 +49,11 @@ through your preferred package manager. Sample using [[https://github.com/conao3
 * Usage
 ** Worktree list
 =M-x worktrunk-list= opens a =tabulated-list-mode= buffer showing each
-worktree with its branch, current marker, HEAD, path, and last commit
-message. The buffer is rebuilt from =wt list --format=json= on every
-refresh.
+worktree with its branch, current marker, status, HEAD, path, and last
+commit message. The status column reports clean, dirty, conflicted, or
+prunable worktrees when =wt= supplies that information. Detached worktrees
+are labeled separately, and missing status data is left blank. The buffer
+is rebuilt from =wt list --format=json= on every refresh.
 
 Default keybindings:
 
@@ -59,10 +61,14 @@ Default keybindings:
 |-------+--------------------------+------------------------------------------------|
 | =RET= | =worktrunk-list-find-file= | Open the worktree path with =dired=          |
 | =s=   | =worktrunk-list-switch=    | Switch to the worktree and open it in Dired   |
-| =c=   | =worktrunk-create=         | Create a new branch + worktree               |
+| =c=   | =worktrunk-list-create=    | Create a new branch + worktree               |
+| =w=   | =worktrunk-list-copy-path= | Copy the exact worktree path to the kill ring |
 | =D=   | =worktrunk-list-remove=    | Remove the worktree (runs =wt remove=)       |
 | =m=   | =worktrunk-list-merge=     | Merge the worktree into the default branch   |
 | =g=   | =worktrunk-list-refresh=   | Reload the table                             |
+
+If the worktree that opened the list is removed, the list can use another
+listed worktree from the same repository. Press =g= to refresh stale rows.
 
 ** Top-level commands
 | Command                     | Description                                                  |
@@ -79,7 +85,9 @@ Default keybindings:
 
 A prefix argument to =worktrunk-switch= turns it into a "create new
 branch" prompt (=--create= with optional =--base=). A prefix argument
-to =worktrunk-remove= passes =--force=.
+to =worktrunk-remove= passes =--force=. In switch completion, remote-only
+branches from JSON schema 2 are qualified with their remote (for example,
+=origin/topic=). Run these commands from a local checkout, not a TRAMP buffer.
 
 * Customize
 ** =worktrunk-executable=
