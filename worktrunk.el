@@ -131,12 +131,17 @@ Called with one string argument: the wt subcommand."
       (user-error "Worktrunk executable not found: %s (see https://worktrunk.dev to install wt)"
                   worktrunk-executable)))
 
+(defun worktrunk--file-name-quoted-p (name)
+  "Return non-nil when NAME is quoted with prefix \"/:\"."
+  (let ((file-name-handler-alist nil))
+    (string-prefix-p "/:" (file-local-name name))))
+
 (defun worktrunk--local-absolute-path-p (path)
   "Return non-nil when PATH is an absolute local file name."
   (and (stringp path)
        (not (string-match-p "\0" path))
        (not (string-prefix-p "~" path))
-       (not (file-name-quoted-p path t))
+       (not (worktrunk--file-name-quoted-p path))
        (file-name-absolute-p path)
        (not (file-remote-p path))))
 
@@ -144,7 +149,7 @@ Called with one string argument: the wt subcommand."
   "Return the expanded, normalized local working directory."
   (unless (and (stringp default-directory)
                (not (string-match-p "\0" default-directory))
-               (not (file-name-quoted-p default-directory t))
+               (not (worktrunk--file-name-quoted-p default-directory))
                (not (file-remote-p default-directory)))
     (user-error "Worktrunk requires a local working directory"))
   (let ((directory (file-name-as-directory
@@ -302,7 +307,7 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
                                      default-directory)))))
             (when (and (stringp target)
                        (not (string-match-p "\0" target))
-                       (not (file-name-quoted-p target t))
+                       (not (worktrunk--file-name-quoted-p target))
                        (not (file-remote-p target)))
               (let ((expanded (ignore-errors (expand-file-name target))))
                 (when (and expanded
@@ -826,7 +831,7 @@ TARGET defaults to the repository's default branch."
   "Return a surviving directory from the displayed repository."
   (let ((current (and (stringp default-directory)
                       (not (string-match-p "\0" default-directory))
-                      (not (file-name-quoted-p default-directory t))
+                      (not (worktrunk--file-name-quoted-p default-directory))
                       (not (file-remote-p default-directory))
                       (ignore-errors
                         (file-name-as-directory
