@@ -87,42 +87,85 @@ Called with one string argument: the `wt' subcommand."
 
 (defun worktrunk--executable ()
   "Find the configured executable or report an actionable error."
-  (or (executable-find worktrunk-executable)
-      (user-error "Worktrunk executable not found: %s" worktrunk-executable)))
+  (or (when (and (stringp worktrunk-executable)
+                 (not (string-empty-p worktrunk-executable))
+                 (not (string-match-p "\0" worktrunk-executable)))
+        (let ((candidate (if (file-name-directory worktrunk-executable)
+                             (and (worktrunk--local-absolute-path-p worktrunk-executable)
+                                  (let ((file-name-handler-alist nil))
+                                    (and (file-executable-p worktrunk-executable)
+                                         (not (file-directory-p worktrunk-executable))))
+                                  worktrunk-executable)
+                           (let ((exec-path (seq-filter #'worktrunk--local-absolute-path-p
+                                                        exec-path)))
+                             (executable-find worktrunk-executable)))))
+          (and (worktrunk--local-absolute-path-p candidate) candidate)))
+      (user-error "Worktrunk executable not found: %s (see https://worktrunk.dev to install wt)"
+                  worktrunk-executable)))
 
 (defun worktrunk--local-absolute-path-p (path)
   "Return non-nil when PATH is an absolute local file name."
   (and (stringp path)
        (not (string-match-p "\0" path))
        (not (string-prefix-p "~" path))
+       (not (file-name-quoted-p path t))
        (file-name-absolute-p path)
        (not (file-remote-p path))))
 
-(defun worktrunk--check-directory ()
-  "Require an accessible local working directory."
-  (unless (worktrunk--local-absolute-path-p default-directory)
+(defun worktrunk--current-directory ()
+  "Return the expanded, normalized local working directory."
+  (unless (and (stringp default-directory)
+               (not (string-match-p "\0" default-directory))
+               (not (file-name-quoted-p default-directory t))
+               (not (file-remote-p default-directory)))
     (user-error "Worktrunk requires a local working directory"))
-  (unless (file-directory-p default-directory)
-    (user-error "Worktrunk working directory no longer exists")))
+  (let ((directory (file-name-as-directory
+                    (condition-case nil
+                        (expand-file-name default-directory)
+                      (error
+                       (user-error "Worktrunk requires a local working directory"))))))
+    (unless (worktrunk--local-absolute-path-p directory)
+      (user-error "Worktrunk requires a local working directory"))
+    (let ((file-name-handler-alist nil))
+      (unless (file-directory-p directory)
+        (user-error "Worktrunk working directory no longer exists")))
+    directory))
+
+(defun worktrunk--check-arg (value &optional empty-message)
+  "Require VALUE to be a nonempty string without NUL bytes.
+Signal `user-error' with EMPTY-MESSAGE when invalid."
+  (unless (and (stringp value)
+               (not (string-empty-p value))
+               (not (string-match-p "\0" value)))
+    (user-error "%s" (or empty-message "A branch or worktree path is required"))))
 
 (defun worktrunk--call (&rest args)
   "Run `wt' synchronously with ARGS and return its standard output."
-  (worktrunk--check-directory)
-  (let ((program (worktrunk--executable))
-        (stderr (make-temp-file "worktrunk-stderr-")))
+  (let ((default-directory (worktrunk--current-directory))
+        (program (worktrunk--executable))
+        (process-environment (copy-sequence process-environment))
+        (coding-system-for-read 'utf-8-unix)
+        (coding-system-for-write 'utf-8-unix)
+        (stderr (let ((file-name-handler-alist nil))
+                  (make-temp-file "worktrunk-stderr-"))))
+    (setenv "WORKTRUNK_DIRECTIVE_CD_FILE" nil)
+    (setenv "WORKTRUNK_DIRECTIVE_EXEC_FILE" nil)
+    (setenv "CLICOLOR_FORCE" nil)
+    (setenv "NO_COLOR" "1")
     (unwind-protect
         (with-temp-buffer
           (let ((status (condition-case err
-                            (apply #'process-file program nil
+                            (apply #'call-process program nil
                                    (list (current-buffer) stderr) nil args)
                           (file-error
                            (user-error "Could not run Worktrunk %s: %s"
                                        (car args) (error-message-string err))))))
             (unless (eq status 0)
               (let* ((out (string-trim (buffer-string)))
-                     (err (with-temp-buffer
-                            (insert-file-contents stderr)
-                            (string-trim (buffer-string))))
+                     (err (let ((file-name-handler-alist nil))
+                            (with-temp-buffer
+                              (insert-file-contents stderr)
+                              (string-trim (buffer-string)))))
                      (diagnostic (string-join
                                   (seq-remove #'string-empty-p (list out err))
                                   "\n")))
@@ -131,7 +174,8 @@ Called with one string argument: the `wt' subcommand."
                             (if (string-empty-p diagnostic) ""
                               (concat ": " diagnostic)))))
             (buffer-string)))
-      (delete-file stderr))))
+      (let ((file-name-handler-alist nil))
+        (ignore-errors (delete-file stderr))))))
 
 (defun worktrunk--call-json (&rest args)
   "Run `wt' with ARGS and parse a single JSON value from its output."
@@ -162,14 +206,14 @@ Called with one string argument: the `wt' subcommand."
 
 (defun worktrunk--run-in-terminal (subcommand &rest args)
   "Run `wt SUBCOMMAND ARGS...' through `worktrunk-terminal-backend'."
-  (worktrunk--check-directory)
-  (let* ((handler (alist-get worktrunk-terminal-backend
+  (let* ((directory (worktrunk--current-directory))
+         (default-directory directory)
+         (handler (alist-get worktrunk-terminal-backend
                              '((shell . worktrunk--run-shell)
                                (term . worktrunk--run-term)
                                (vterm . worktrunk--run-vterm)
                                (eat . worktrunk--run-eat))))
          (program (worktrunk--executable))
-         (directory default-directory)
          (buffer (generate-new-buffer
                   (funcall worktrunk-buffer-name-function subcommand)))
          (process-environment (copy-sequence process-environment))
@@ -285,7 +329,7 @@ Called with one string argument: the `wt' subcommand."
   (let ((eat-kill-buffer-on-exit nil))
     (with-current-buffer buffer
       (eat-mode)
-      (eat-exec buffer "worktrunk" "/usr/bin/env" nil (cons program args)))))
+      (eat-exec buffer "worktrunk" program nil args))))
 
 (defun worktrunk--worktrees (&optional with-branches with-remotes)
   "Return parsed `wt list --format=json' items.
@@ -363,11 +407,16 @@ default branch."
                             "Base branch (empty for default): " nil nil "")))
                     (and (not (string-empty-p b)) b)))))
      (list branch create base)))
-  (when (string-empty-p branch)
-    (user-error "A branch or worktree path is required"))
+  (worktrunk--check-arg branch)
+  ;; `wt switch [OPTIONS] [BRANCH] [-- <EXECUTE_ARGS>...]' treats arguments
+  ;; after `--' as `--execute' arguments, so reject a leading `-' directly
+  ;; (except the `-' previous-worktree shortcut when not creating) instead
+  ;; of inserting `--' before BRANCH.
   (when (and (string-prefix-p "-" branch)
              (or create (not (equal branch "-"))))
     (user-error "Invalid branch or worktree path: %s" branch))
+  (when base
+    (worktrunk--check-arg base "Base branch must be a nonempty string"))
   (let ((args (list branch)))
     (when base (setq args (cons (format "--base=%s" base) args)))
     (when create (setq args (cons "--create" args)))
@@ -390,8 +439,7 @@ With prefix arg or non-nil FORCE, pass `--force'."
   (interactive
    (list (worktrunk--read-branch "Remove branch: ")
          current-prefix-arg))
-  (when (string-empty-p branch)
-    (user-error "A branch or worktree path is required"))
+  (worktrunk--check-arg branch)
   (let ((args (list "--foreground" "--" branch)))
     (when force (setq args (cons "--force" args)))
     (apply #'worktrunk--run-in-terminal "remove" args)))
@@ -404,6 +452,8 @@ TARGET defaults to the repository's default branch."
    (list (let ((b (worktrunk--read-branch
                    "Merge into (empty for default): " nil nil "")))
            (and (not (string-empty-p b)) b))))
+  (when target
+    (worktrunk--check-arg target "Target branch must be a nonempty string"))
   (apply #'worktrunk--run-in-terminal
          "merge"
          (when target (list "--" target))))
@@ -509,11 +559,19 @@ TARGET defaults to the repository's default branch."
 
 (defun worktrunk-list--directory ()
   "Return a surviving directory from the displayed repository."
-  (or (seq-find (lambda (path)
-                  (and (worktrunk--local-absolute-path-p path)
-                       (file-directory-p path)))
-                (cons default-directory worktrunk-list--directories))
-      (user-error "No listed worktree directory remains; reopen the list from the repository")))
+  (let ((current (and (stringp default-directory)
+                      (not (string-match-p "\0" default-directory))
+                      (not (file-name-quoted-p default-directory t))
+                      (not (file-remote-p default-directory))
+                      (ignore-errors
+                        (file-name-as-directory
+                         (expand-file-name default-directory))))))
+    (or (seq-find (lambda (path)
+                    (and (worktrunk--local-absolute-path-p path)
+                         (let ((file-name-handler-alist nil))
+                           (file-directory-p path))))
+                  (cons current worktrunk-list--directories))
+        (user-error "No listed worktree directory remains; reopen the list from the repository"))))
 
 (defun worktrunk-list--data ()
   "Read the worktree list from a surviving directory of its repository."
@@ -550,7 +608,8 @@ TARGET defaults to the repository's default branch."
 (defun worktrunk-list--checked-path (id)
   "Get the worktree path from ID, refusing to use a stale path."
   (let ((path (cdr id)))
-    (when (and path (not (file-directory-p path)))
+    (when (and path (let ((file-name-handler-alist nil))
+                      (not (file-directory-p path))))
       (user-error "Worktree moved or removed (press g to refresh)"))
     path))
 
@@ -613,7 +672,8 @@ Fall back to `worktrunk-list-switch' when no path is recorded."
 (defun worktrunk-list ()
   "Display the worktrunk worktree list for the current directory."
   (interactive)
-  (let* ((directory default-directory)
+  (let* ((directory (worktrunk--current-directory))
+         (default-directory directory)
          (buffer (seq-find (lambda (candidate)
                              (with-current-buffer candidate
                                (equal worktrunk-list--origin directory)))
