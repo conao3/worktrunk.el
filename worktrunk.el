@@ -1,6 +1,6 @@
 ;;; worktrunk.el --- Worktrunk integration  -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2024  Naoya Yamashita
+;; Copyright (C) 2024-2026  Naoya Yamashita
 
 ;; Author: Naoya Yamashita <conao3@gmail.com>
 ;; Version: 0.0.1
@@ -34,7 +34,9 @@
 ;;; Code:
 
 (require 'comint)
+(require 'diff-mode)
 (require 'dired)
+(require 'hl-line)
 (require 'json)
 (require 'seq)
 (require 'subr-x)
@@ -55,15 +57,41 @@
 (defgroup worktrunk nil
   "Worktrunk integration."
   :group 'convenience
-  :link '(url-link :tag "Github" "https://github.com/conao3/worktrunk.el"))
+  :prefix "worktrunk-"
+  :link '(url-link :tag "GitHub" "https://github.com/conao3/worktrunk.el"))
+
+(defface worktrunk-status-clean
+  '((t :inherit success))
+  "Face for clean worktrees in `worktrunk-list-mode'."
+  :group 'worktrunk)
+
+(defface worktrunk-status-dirty
+  '((t :inherit warning))
+  "Face for dirty worktrees in `worktrunk-list-mode'."
+  :group 'worktrunk)
+
+(defface worktrunk-status-conflicted
+  '((t :inherit error))
+  "Face for conflicted worktrees in `worktrunk-list-mode'."
+  :group 'worktrunk)
+
+(defface worktrunk-status-prunable
+  '((t :inherit shadow))
+  "Face for prunable or missing worktrees in `worktrunk-list-mode'."
+  :group 'worktrunk)
+
+(defface worktrunk-current
+  '((t :inherit bold))
+  "Face for the current worktree marker in `worktrunk-list-mode'."
+  :group 'worktrunk)
 
 (defcustom worktrunk-executable "wt"
-  "Path to the `wt' executable."
+  "Path to the wt executable."
   :group 'worktrunk
   :type 'string)
 
 (defcustom worktrunk-terminal-backend 'shell
-  "Terminal backend used to run interactive `wt' subcommands.
+  "Terminal backend used to run interactive wt subcommands.
 
 Each command runs in a fresh buffer and leaves its output there.  Backends
 that depend on third-party packages (`vterm', `eat') are loaded
@@ -77,7 +105,7 @@ on demand and signal an error when unavailable."
 (defcustom worktrunk-buffer-name-function
   #'worktrunk-default-buffer-name
   "Function returning the terminal buffer name for a subcommand.
-Called with one string argument: the `wt' subcommand."
+Called with one string argument: the wt subcommand."
   :group 'worktrunk
   :type 'function)
 
@@ -140,7 +168,7 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
     (user-error "%s" (or empty-message "A branch or worktree path is required"))))
 
 (defun worktrunk--call (&rest args)
-  "Run `wt' synchronously with ARGS and return its standard output."
+  "Run wt synchronously with ARGS and return its standard output."
   (let ((default-directory (worktrunk--current-directory))
         (program (worktrunk--executable))
         (process-environment (copy-sequence process-environment))
@@ -178,7 +206,7 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
         (ignore-errors (delete-file stderr))))))
 
 (defun worktrunk--call-json (&rest args)
-  "Run `wt' with ARGS and parse a single JSON value from its output."
+  "Run wt with ARGS and parse a single JSON value from its output."
   (let ((json-array-type 'vector)
         (json-object-type 'alist)
         (json-key-type 'symbol)
@@ -241,10 +269,94 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
              (file-directory-p trimmed))
         trimmed)))))
 
+(defvar worktrunk--origin-list-buffer nil
+  "List buffer that initiated the current terminal command, if any.")
+
+(defvar worktrunk--pending-removed-path nil
+  "Worktree directory path expected to be removed by the current command.")
+
+(defun worktrunk--path-in-directory-p (file directory)
+  "Return non-nil when FILE lies inside or equals DIRECTORY."
+  (when (and (worktrunk--local-absolute-path-p file)
+             (worktrunk--local-absolute-path-p directory))
+    (let ((dir (file-name-as-directory directory))
+          (target (file-name-as-directory file)))
+      (or (string-prefix-p dir target)
+          (let ((file-name-handler-alist nil))
+            (and (file-directory-p dir)
+                 (file-in-directory-p file dir)))))))
+
+(defun worktrunk--buffers-in-directory (directory)
+  "Return live file or Dired buffers visiting paths under DIRECTORY."
+  (let ((dir (file-name-as-directory directory))
+        result)
+    (dolist (buf (buffer-list))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (let ((target (or buffer-file-name
+                            (and (derived-mode-p 'dired-mode)
+                                 (or (and (stringp dired-directory) dired-directory)
+                                     default-directory)))))
+            (when (and (stringp target)
+                       (not (string-match-p "\0" target))
+                       (not (file-name-quoted-p target t))
+                       (not (file-remote-p target)))
+              (let ((expanded (ignore-errors (expand-file-name target))))
+                (when (and expanded
+                           (worktrunk--path-in-directory-p expanded dir))
+                  (push buf result))))))))
+    (nreverse result)))
+
+(defun worktrunk--prompt-close-removed-buffers (directory)
+  "Prompt to kill buffers visiting removed worktree DIRECTORY."
+  (when (and (worktrunk--local-absolute-path-p directory)
+             (let ((file-name-handler-alist nil))
+               (not (file-directory-p directory))))
+    (when-let* ((buffers (worktrunk--buffers-in-directory directory)))
+      (when (yes-or-no-p
+             (format "Close %d buffer%s visiting removed worktree %s? "
+                     (length buffers)
+                     (if (= (length buffers) 1) "" "s")
+                     directory))
+        (dolist (buf buffers)
+          (when (buffer-live-p buf)
+            (kill-buffer buf)))))))
+
+(defun worktrunk--schedule-post-finish (list-buffer removed-path)
+  "Refresh LIST-BUFFER and offer closing buffers for REMOVED-PATH."
+  (when (buffer-live-p list-buffer)
+    (condition-case err
+        (with-current-buffer list-buffer
+          (worktrunk-list-refresh))
+      (error
+       (message "Could not refresh Worktrunk list: %s"
+                (error-message-string err)))))
+  (when removed-path
+    (run-at-time 0 nil #'worktrunk--prompt-close-removed-buffers removed-path)))
+
+(defun worktrunk--resolve-removed-path (target)
+  "Resolve local worktree path for TARGET before removal, if known."
+  (cond
+   ((and (worktrunk--local-absolute-path-p target)
+         (let ((file-name-handler-alist nil))
+           (file-directory-p target)))
+    (file-name-as-directory target))
+   ((stringp target)
+    (condition-case nil
+        (seq-some (lambda (item)
+                    (when (equal (worktrunk--text-field 'branch item) target)
+                      (when-let* ((path (worktrunk--item-path item)))
+                        (file-name-as-directory path))))
+                  (worktrunk--worktrees))
+      (error nil)))))
+
 (defun worktrunk--run-in-terminal (subcommand &rest args)
-  "Run `wt SUBCOMMAND ARGS...' through `worktrunk-terminal-backend'."
+  "Run wt SUBCOMMAND with ARGS through `worktrunk-terminal-backend'."
   (let* ((directory (worktrunk--current-directory))
          (default-directory directory)
+         (origin-list (and (buffer-live-p worktrunk--origin-list-buffer)
+                           worktrunk--origin-list-buffer))
+         (removed-path worktrunk--pending-removed-path)
          (handler (alist-get worktrunk-terminal-backend
                              '((shell . worktrunk--run-shell)
                                (term . worktrunk--run-term)
@@ -281,6 +393,8 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
                              (process-put proc 'worktrunk-finished t)
                              (worktrunk--terminal-finished
                               proc event sentinel subcommand directive)))))
+            (process-put process 'worktrunk-origin-list origin-list)
+            (process-put process 'worktrunk-removed-path removed-path)
             (with-current-buffer buffer
               (setq-local worktrunk--directive-file directive)
               (add-hook 'kill-buffer-hook #'worktrunk--cancel-terminal nil t))
@@ -342,22 +456,26 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
        ((not success)
         (message "Worktrunk %s failed (status %s). See %s"
                  subcommand status (buffer-name buffer)))
-       ((and (not read-failed) (stringp raw) (not (string-empty-p raw)))
-        (setq destination (worktrunk--resolve-directive-path raw))
-        (if (not destination)
-            (message "Ignoring invalid Worktrunk directory change: %s"
-                     (string-trim-right raw "[\r\n]+"))
-          (with-current-buffer buffer
-            (setq default-directory (file-name-as-directory destination)))
-          (when (and (equal subcommand "switch")
-                     (eq (window-buffer (selected-window)) buffer)
-                     (not (window-dedicated-p (selected-window))))
-            (condition-case err
-                (save-current-buffer
-                  (dired destination))
-              (error
-               (message "Could not open Worktrunk directory %s: %s"
-                        destination (error-message-string err)))))))))))
+       (t
+        (when (and (not read-failed) (stringp raw) (not (string-empty-p raw)))
+          (setq destination (worktrunk--resolve-directive-path raw))
+          (if (not destination)
+              (message "Ignoring invalid Worktrunk directory change: %s"
+                       (string-trim-right raw "[\r\n]+"))
+            (with-current-buffer buffer
+              (setq default-directory (file-name-as-directory destination)))
+            (when (and (equal subcommand "switch")
+                       (eq (window-buffer (selected-window)) buffer)
+                       (not (window-dedicated-p (selected-window))))
+              (condition-case err
+                  (save-current-buffer
+                    (dired destination))
+                (error
+                 (message "Could not open Worktrunk directory %s: %s"
+                          destination (error-message-string err)))))))
+        (worktrunk--schedule-post-finish
+         (process-get process 'worktrunk-origin-list)
+         (process-get process 'worktrunk-removed-path)))))))
 
 (defun worktrunk--run-shell (buffer program args)
   "Run PROGRAM with ARGS in the `shell-mode' BUFFER."
@@ -398,7 +516,7 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
       (eat-exec buffer "worktrunk" program nil args))))
 
 (defun worktrunk--worktrees (&optional with-branches with-remotes)
-  "Return parsed `wt list --format=json' items.
+  "Return parsed wt JSON list items.
 With WITH-BRANCHES, include branches without worktrees.  With
 WITH-REMOTES, include remote-only branches."
   (let* ((data (apply #'worktrunk--call-json "list" "--format=json"
@@ -438,25 +556,47 @@ WITH-REMOTES, include remote-only branches."
       (user-error "Invalid Worktrunk list JSON: expected an absolute local path"))
     path))
 
-(defun worktrunk--branch-names (&optional with-branches with-remotes)
-  "Return branch names reported by `wt list'.
+(defun worktrunk--item-candidate-name (item)
+  "Return the completion candidate name for ITEM, or nil."
+  (let ((branch (worktrunk--text-field 'branch item))
+        (remote (worktrunk--text-field 'remote item)))
+    (when branch
+      (if remote (concat remote "/" branch) branch))))
+
+(defun worktrunk--branch-candidates (&optional with-branches with-remotes)
+  "Return alist of (NAME . ANNOTATION) reported by wt list.
 WITH-BRANCHES and WITH-REMOTES are forwarded to `worktrunk--worktrees'."
-  (delete-dups
-   (delq nil
-         (mapcar (lambda (entry)
-                   (let ((branch (worktrunk--text-field 'branch entry))
-                         (remote (worktrunk--text-field 'remote entry)))
-                     (when branch
-                       (if remote (concat remote "/" branch) branch))))
-                 (worktrunk--worktrees with-branches with-remotes)))))
+  (let (candidates seen)
+    (dolist (entry (worktrunk--worktrees with-branches with-remotes))
+      (when-let* ((name (worktrunk--item-candidate-name entry)))
+        (unless (member name seen)
+          (push name seen)
+          (let* ((path (worktrunk--item-path entry))
+                 (status (worktrunk-list--status entry path))
+                 (parts (delq nil (list (and (not (string-empty-p status)) status)
+                                        path)))
+                 (annotation (if parts
+                                 (concat "  " (string-join parts "  "))
+                               "")))
+            (push (cons name annotation) candidates)))))
+    (nreverse candidates)))
+
+(defun worktrunk--branch-names (&optional with-branches with-remotes)
+  "Return branch names reported by wt list.
+WITH-BRANCHES and WITH-REMOTES are forwarded to `worktrunk--worktrees'."
+  (mapcar #'car (worktrunk--branch-candidates with-branches with-remotes)))
 
 (defun worktrunk--read-branch (prompt &optional with-branches with-remotes default)
   "Read a branch name with completion using PROMPT.
 WITH-BRANCHES and WITH-REMOTES toggle additional listings.  DEFAULT
 is returned when the input is empty."
-  (completing-read prompt
-                   (worktrunk--branch-names with-branches with-remotes)
-                   nil nil nil nil default))
+  (let* ((candidates (worktrunk--branch-candidates with-branches with-remotes))
+         (names (mapcar #'car candidates))
+         (completion-extra-properties
+          (list :annotation-function
+                (lambda (candidate)
+                  (or (cdr (assoc candidate candidates)) "")))))
+    (completing-read prompt names nil nil nil nil default)))
 
 ;;;###autoload
 (defun worktrunk-switch (branch &optional create base)
@@ -501,12 +641,15 @@ default branch."
 ;;;###autoload
 (defun worktrunk-remove (branch &optional force)
   "Remove the worktree for BRANCH.
-With prefix arg or non-nil FORCE, pass `--force'."
+With prefix arg or non-nil FORCE, pass --force."
   (interactive
    (list (worktrunk--read-branch "Remove branch: ")
          current-prefix-arg))
   (worktrunk--check-arg branch)
-  (let ((args (list "--foreground" "--" branch)))
+  (let ((worktrunk--pending-removed-path
+         (or worktrunk--pending-removed-path
+             (worktrunk--resolve-removed-path branch)))
+        (args (list "--foreground" "--" branch)))
     (when force (setq args (cons "--force" args)))
     (apply #'worktrunk--run-in-terminal "remove" args)))
 
@@ -520,39 +663,58 @@ TARGET defaults to the repository's default branch."
            (and (not (string-empty-p b)) b))))
   (when target
     (worktrunk--check-arg target "Target branch must be a nonempty string"))
-  (apply #'worktrunk--run-in-terminal
-         "merge"
-         (when target (list "--" target))))
+  (let ((worktrunk--pending-removed-path
+         (or worktrunk--pending-removed-path
+             (worktrunk--current-directory))))
+    (apply #'worktrunk--run-in-terminal
+           "merge"
+           (when target (list "--" target)))))
 
 ;;;###autoload
 (defun worktrunk-step-commit ()
-  "Run `wt step commit'."
+  "Run wt step commit in a terminal buffer."
   (interactive)
   (worktrunk--run-in-terminal "step" "commit"))
 
 ;;;###autoload
 (defun worktrunk-step-squash ()
-  "Run `wt step squash'."
+  "Run wt step squash in a terminal buffer."
   (interactive)
   (worktrunk--run-in-terminal "step" "squash"))
 
 ;;;###autoload
 (defun worktrunk-step-rebase ()
-  "Run `wt step rebase'."
+  "Run wt step rebase in a terminal buffer."
   (interactive)
   (worktrunk--run-in-terminal "step" "rebase"))
 
 ;;;###autoload
 (defun worktrunk-step-push ()
-  "Run `wt step push'."
+  "Run wt step push in a terminal buffer."
   (interactive)
   (worktrunk--run-in-terminal "step" "push"))
 
 ;;;###autoload
 (defun worktrunk-step-diff ()
-  "Run `wt step diff'."
+  "Display wt step diff output in a read-only `diff-mode' buffer."
   (interactive)
-  (worktrunk--run-in-terminal "step" "diff"))
+  (let* ((directory (worktrunk--current-directory))
+         (default-directory directory)
+         (output (worktrunk--call "step" "diff")))
+    (if (string-empty-p (string-trim output))
+        (progn
+          (message "No Worktrunk diff changes")
+          nil)
+      (let ((buffer (get-buffer-create "*worktrunk diff*")))
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (setq default-directory directory)
+            (insert output)
+            (goto-char (point-min))
+            (diff-mode)
+            (setq buffer-read-only t)))
+        (pop-to-buffer buffer)))))
 
 (defvar worktrunk-list-mode-map
   (let ((map (make-sparse-keymap)))
@@ -567,18 +729,23 @@ TARGET defaults to the repository's default branch."
   "Keymap for `worktrunk-list-mode'.")
 
 (define-derived-mode worktrunk-list-mode tabulated-list-mode "Worktrunk"
-  "Major mode for browsing wt worktrees."
-  (setq tabulated-list-format
-        [("Branch" 28 t)
-         ("Cur" 3 nil)
-         ("Status" 12 t)
-         ("HEAD" 10 nil)
-         ("Path" 50 t)
-         ("Message" 0 t)])
-  (setq tabulated-list-padding 2)
+  "Major mode for browsing wt worktrees.
+
+\\{worktrunk-list-mode-map}"
+  (setq-local tabulated-list-format
+              [("Branch" 28 t)
+               ("Cur" 3 nil)
+               ("Status" 12 t)
+               ("HEAD" 10 nil)
+               ("Path" 50 t)
+               ("Message" 0 t)])
+  (setq-local tabulated-list-padding 2)
+  (setq-local revert-buffer-function #'worktrunk-list-refresh)
+  (hl-line-mode 1)
   (tabulated-list-init-header))
 
-(defvar-local worktrunk-list--origin nil)
+(defvar-local worktrunk-list--origin nil
+  "Primary or initial repository directory for this worktree list buffer.")
 (defvar-local worktrunk-list--directories nil
   "Previously listed worktree directories, with the primary one first.")
 
@@ -604,6 +771,14 @@ TARGET defaults to the repository's default branch."
       "Clean")
      (t ""))))
 
+(defun worktrunk-list--status-face (status)
+  "Return the face for STATUS in `worktrunk-list-mode', or nil."
+  (cond
+   ((equal status "Clean") 'worktrunk-status-clean)
+   ((equal status "Dirty") 'worktrunk-status-dirty)
+   ((equal status "Conflicted") 'worktrunk-status-conflicted)
+   ((member status '("Prunable" "No worktree")) 'worktrunk-status-prunable)))
+
 (defun worktrunk-list--entry (item)
   "Convert ITEM (a parsed JSON record) to a `tabulated-list' entry."
   (let* ((branch (worktrunk--text-field 'branch item))
@@ -614,14 +789,25 @@ TARGET defaults to the repository's default branch."
          (subject (or (worktrunk--text-field 'subject head)
                       (worktrunk--text-field 'message head) ""))
          (current (or (eq (worktrunk--field 'current worktree) t)
-                      (eq (worktrunk--field 'is_current item) t))))
+                      (eq (worktrunk--field 'is_current item) t)))
+         (status (worktrunk-list--status item path))
+         (status-face (worktrunk-list--status-face status))
+         (clean-fields (mapcar (lambda (field)
+                                 (replace-regexp-in-string "[[:cntrl:]]" " " field))
+                               (list (or branch (if path "(detached)" "(no branch)"))
+                                     (if current "*" "")
+                                     status
+                                     short
+                                     (or path "")
+                                     subject))))
+    (when current
+      (setf (nth 1 clean-fields)
+            (propertize (nth 1 clean-fields) 'face 'worktrunk-current)))
+    (when status-face
+      (setf (nth 2 clean-fields)
+            (propertize (nth 2 clean-fields) 'face status-face)))
     (list (cons branch path)
-          (vconcat (mapcar (lambda (field)
-                            (replace-regexp-in-string "[[:cntrl:]]" " " field))
-                          (list (or branch (if path "(detached)" "(no branch)"))
-                                (if current "*" "")
-                                (worktrunk-list--status item path)
-                                short (or path "") subject))))))
+          (vconcat clean-fields))))
 
 (defun worktrunk-list--directory ()
   "Return a surviving directory from the displayed repository."
@@ -655,13 +841,14 @@ TARGET defaults to the repository's default branch."
                   (eq (worktrunk--field 'is_main item) t))
               (push directory primary)
             (push directory paths)))))
-    (setq default-directory (car data)
-          worktrunk-list--directories (delete-dups
-                                       (append (nreverse primary) (nreverse paths)))
-          tabulated-list-entries entries)
+    (let ((directories (delete-dups (append (nreverse primary) (nreverse paths)))))
+      (setq default-directory (car data)
+            worktrunk-list--directories directories
+            worktrunk-list--origin (or (car directories) worktrunk-list--origin (car data))
+            tabulated-list-entries entries))
     (tabulated-list-print t)))
 
-(defun worktrunk-list-refresh ()
+(defun worktrunk-list-refresh (&optional _ignore-auto _noconfirm)
   "Reload the worktree list."
   (interactive)
   (worktrunk-list--display (worktrunk-list--data)))
@@ -670,6 +857,13 @@ TARGET defaults to the repository's default branch."
   "Return the branch and path on the current `worktrunk-list-mode' line."
   (or (tabulated-list-get-id)
       (user-error "No worktree at point")))
+
+(defun worktrunk-list--current-prunable-p ()
+  "Return non-nil when the row at point has Prunable status."
+  (let ((entry (tabulated-list-get-entry)))
+    (and (vectorp entry)
+         (> (length entry) 2)
+         (equal (substring-no-properties (aref entry 2)) "Prunable"))))
 
 (defun worktrunk-list--checked-path (id)
   "Get the worktree path from ID, refusing to use a stale path."
@@ -686,16 +880,29 @@ TARGET defaults to the repository's default branch."
         (car id)
         (user-error "No worktree target at point"))))
 
+(defun worktrunk-list--remove-target ()
+  "Return the removal target for the current line, allowing prunable rows."
+  (let ((id (worktrunk-list--current-id)))
+    (if (worktrunk-list--current-prunable-p)
+        (or (car id)
+            (cdr id)
+            (user-error "No worktree target at point"))
+      (or (worktrunk-list--checked-path id)
+          (car id)
+          (user-error "No worktree target at point")))))
+
 (defun worktrunk-list-switch ()
   "Switch to the worktree on the current line."
   (interactive)
-  (let ((default-directory (worktrunk-list--directory)))
+  (let ((worktrunk--origin-list-buffer (current-buffer))
+        (default-directory (worktrunk-list--directory)))
     (worktrunk-switch (worktrunk-list--current-target))))
 
 (defun worktrunk-list-create ()
   "Prompt for a new worktree in the displayed repository."
   (interactive)
-  (let ((default-directory (worktrunk-list--directory)))
+  (let ((worktrunk--origin-list-buffer (current-buffer))
+        (default-directory (worktrunk-list--directory)))
     (call-interactively #'worktrunk-create)))
 
 (defun worktrunk-list-find-file ()
@@ -716,23 +923,41 @@ Fall back to `worktrunk-list-switch' when no path is recorded."
     (kill-new path)
     (message "Copied worktree path")))
 
-(defun worktrunk-list-remove ()
-  "Remove the worktree on the current line."
-  (interactive)
-  (let ((target (worktrunk-list--current-target))
-        (default-directory (worktrunk-list--directory)))
-    (when (yes-or-no-p (format "Remove worktree for `%s'? " target))
-      (worktrunk-remove target))))
+(defun worktrunk-list-remove (&optional force)
+  "Remove the worktree on the current line.
+With prefix arg or non-nil FORCE, pass --force."
+  (interactive "P")
+  (let* ((id (worktrunk-list--current-id))
+         (target (worktrunk-list--remove-target))
+         (removed-path (and (cdr id) (file-name-as-directory (cdr id))))
+         (worktrunk--origin-list-buffer (current-buffer))
+         (worktrunk--pending-removed-path removed-path)
+         (default-directory (worktrunk-list--directory)))
+    (when (yes-or-no-p (format "%s worktree for `%s'? "
+                               (if force "Force remove" "Remove")
+                               target))
+      (worktrunk-remove target force))))
 
 (defun worktrunk-list-merge ()
   "Merge the worktree on the current line into the default branch."
   (interactive)
-  (let ((path (worktrunk-list--checked-path (worktrunk-list--current-id))))
+  (let ((path (worktrunk-list--checked-path (worktrunk-list--current-id)))
+        (worktrunk--origin-list-buffer (current-buffer)))
     (unless path
       (user-error "No worktree path at point"))
     (when (yes-or-no-p (format "Merge worktree %s into default branch? " path))
-      (let ((default-directory (file-name-as-directory path)))
+      (let* ((dir (file-name-as-directory path))
+             (worktrunk--pending-removed-path dir)
+             (default-directory dir))
         (worktrunk-merge)))))
+
+(defun worktrunk-list--matches-directory-p (directory)
+  "Return non-nil when the current list buffer covers DIRECTORY."
+  (and (derived-mode-p 'worktrunk-list-mode)
+       (seq-some (lambda (known)
+                   (and known
+                        (worktrunk--path-in-directory-p directory known)))
+                 (cons worktrunk-list--origin worktrunk-list--directories))))
 
 ;;;###autoload
 (defun worktrunk-list ()
@@ -742,17 +967,34 @@ Fall back to `worktrunk-list-switch' when no path is recorded."
          (default-directory directory)
          (buffer (seq-find (lambda (candidate)
                              (with-current-buffer candidate
-                               (equal worktrunk-list--origin directory)))
+                               (worktrunk-list--matches-directory-p directory)))
                            (buffer-list))))
     (if buffer
         (with-current-buffer buffer
+          (setq default-directory directory)
           (worktrunk-list-refresh))
-      (let ((data (cons directory (worktrunk--worktrees))))
-        (setq buffer (generate-new-buffer "*worktrunk-list*"))
-        (with-current-buffer buffer
-          (worktrunk-list-mode)
-          (setq worktrunk-list--origin directory)
-          (worktrunk-list--display data))))
+      (let* ((items (worktrunk--worktrees))
+             (data (cons directory items))
+             (paths (delq nil (mapcar (lambda (item)
+                                        (when-let* ((p (worktrunk--item-path item)))
+                                          (file-name-as-directory p)))
+                                      items))))
+        (setq buffer
+              (seq-find (lambda (candidate)
+                          (with-current-buffer candidate
+                            (and (derived-mode-p 'worktrunk-list-mode)
+                                 (seq-some (lambda (p)
+                                             (worktrunk-list--matches-directory-p p))
+                                           paths))))
+                        (buffer-list)))
+        (if buffer
+            (with-current-buffer buffer
+              (worktrunk-list--display data))
+          (setq buffer (generate-new-buffer "*worktrunk-list*"))
+          (with-current-buffer buffer
+            (worktrunk-list-mode)
+            (setq worktrunk-list--origin directory)
+            (worktrunk-list--display data)))))
     (pop-to-buffer buffer)))
 
 (provide 'worktrunk)
