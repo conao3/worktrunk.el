@@ -1,16 +1,16 @@
 ## Makefile
 
-all:
-
 REPO_USER    := conao3
 PACKAGE_NAME := worktrunk
 REPO_NAME    := worktrunk.el
 
 EMACS        ?= emacs
+ELSMITH      ?= elsmith
+SRCS         := $(filter-out %-autoloads.el,$(wildcard *.el))
 
 ##################################################
 
-.PHONY: all help build test lint check clean
+.PHONY: all help build lint test version-check check clean
 
 all: help
 
@@ -18,17 +18,18 @@ help:
 	$(info )
 	$(info Commands)
 	$(info ========)
-	$(info   - make          # Show this help)
-	$(info   - make build    # Compile Elisp files)
-	$(info   - make test     # Compile Elisp files and test $(PACKAGE_NAME))
-	$(info   - make lint     # Lint Elisp files)
-	$(info   - make check    # Build, lint and test)
+	$(info   - make               # Show this help)
+	$(info   - make build         # Compile Elisp files)
+	$(info   - make lint          # Lint Elisp files)
+	$(info   - make test          # Compile Elisp files and test $(PACKAGE_NAME))
+	$(info   - make version-check # Check uses of functions newer than the minimum Emacs)
+	$(info   - make check         # Build, lint, test and version-check)
 	$(info )
 	$(info Cleaning)
 	$(info ========)
-	$(info   - make clean    # Clean compiled files)
+	$(info   - make clean         # Clean compiled files)
 	$(info )
-	$(info This Makefile required `keg`)
+	$(info This Makefile requires `keg`)
 	$(info See https://github.com/$(REPO_USER)/$(REPO_NAME)#contribution)
 	$(info )
 
@@ -37,13 +38,20 @@ help:
 build:
 	keg build
 
-lint:
+lint: build
 	keg lint
 
 test: build
-	keg exec $(EMACS) --batch -l $(PACKAGE_NAME)-tests.el -f cort-test-run
+	keg exec $(EMACS) --batch -L . -l test/$(PACKAGE_NAME)-tests.el -f cort-test-run
 
-check: build lint test
+version-check:
+	@status=0; for f in $(SRCS); do \
+	  json=$$($(ELSMITH) check check-file --file "$$f" --output json) || exit 1; \
+	  out=$$(printf '%s' "$$json" | jq -r '.Diagnostics[] | select(.Code == "emacs-version-requirement") | "\(.Line + 1):\(.Character + 1): \(.Message)"') || exit 1; \
+	  if [ -n "$$out" ]; then printf '%s\n' "$$out" | sed "s|^|$$f:|"; status=1; fi; \
+	done; exit $$status
+
+check: build lint test version-check
 
 clean:
 	keg clean

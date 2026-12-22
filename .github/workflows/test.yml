@@ -1,18 +1,26 @@
-## test.yml
-
 name: Main workflow
+
 on:
-  push: {branches: [master]}
-  pull_request: {branches: [master]}
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.allow_failure == true }}
     strategy:
       fail-fast: false
       matrix:
         emacs_version:
           - '26.1'
+          - '27.2'
+          - '28.2'
+          - '29.4'
           - '30.2'
           - '31.1'
           - 'snapshot'
@@ -24,15 +32,17 @@ jobs:
       - uses: purcell/setup-emacs@v8.0
         with:
           version: ${{ matrix.emacs_version }}
-      - name: Install Keg
+      - name: Install keg
         run: |
           git clone --depth 1 https://github.com/conao3/keg.el.git "$HOME/.keg"
           echo "$HOME/.keg/bin" >> "$GITHUB_PATH"
+      - name: Run lint and tests
+        run: make lint test
 
-      - name: Run tests
-        if: matrix.allow_failure != true
-        run: 'make test'
-
-      - name: Run tests (allow failure)
-        if: matrix.allow_failure == true
-        run: 'make test || true'
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix develop --command make version-check
+      - run: nix build
