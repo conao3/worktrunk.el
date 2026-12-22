@@ -1,13 +1,12 @@
 #+author: conao3
-#+date: <2020-03-20 Fri>
 
 #+html: <p align="center"><img src="docs/assets/banner.png" alt="worktrunk.el: Manage git worktrees with the wt command from inside Emacs" width="880"></p>
 
 #+html: <p align="center"><strong>Manage git worktrees with the wt command from inside Emacs</strong></p>
 
-#+html: <p align="center"><a href="https://github.com/conao3/worktrunk.el/actions/workflows/test.yml"><img src="https://github.com/conao3/worktrunk.el/actions/workflows/test.yml/badge.svg?branch=master" alt="CI"></a> <a href="https://elispore.conao3.com/?q=repo:conao3/worktrunk.el"><img src="https://img.shields.io/static/v1?label=elispore&message=worktrunk.el&color=c96442" alt="Elispore"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/worktrunk.el" alt="License"></a> <a href="worktrunk.el"><img src="https://img.shields.io/badge/Emacs-26.1%2B-7F5AB6" alt="Emacs 26.1+"></a> <a href="https://github.com/conao3/worktrunk.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/worktrunk.el?style=flat" alt="GitHub stars"></a></p>
+#+html: <p align="center"><a href="https://elispore.conao3.com/?q=repo:conao3/worktrunk.el"><img src="https://img.shields.io/static/v1?label=elispore&message=worktrunk.el&color=c96442" alt="Elispore"></a> <a href="https://github.com/conao3/worktrunk.el/actions/workflows/test.yml"><img src="https://github.com/conao3/worktrunk.el/actions/workflows/test.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/worktrunk.el" alt="License"></a> <a href="worktrunk.el"><img src="https://img.shields.io/badge/Emacs-26.1%2B-7F5AB6" alt="Emacs 26.1+"></a> <a href="https://github.com/conao3/worktrunk.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/worktrunk.el?style=flat" alt="GitHub stars"></a></p>
 
-#+html: <p align="center"><a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#customize">Customize</a> | <a href="#license">License</a></p>
+#+html: <p align="center"><a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#customize">Customize</a> | <a href="#contribution">Contribution</a> | <a href="#license">License</a></p>
 
 #+html: <h1>worktrunk.el</h1>
 
@@ -19,141 +18,114 @@
 - [[#information][Information]]
   - [[#community][Community]]
   - [[#contribution][Contribution]]
-  - [[#migration][Migration]]
   - [[#license][License]]
   - [[#author][Author]]
-  - [[#contributors][Contributors]]
 
 * Description
-[[https://github.com/conao3/worktrunk.el][https://raw.githubusercontent.com/conao3/files/master/blob/worktrunk.el/worktrunk.gif]]
+Parallel AI agent development with [[https://github.com/max-sixty/worktrunk][worktrunk]] (=wt=) normally forces you out to an external shell or tmux pane every time you switch, create, approve project hooks, or clean up git worktrees, leaving your Emacs buffers and working directories out of sync.
 
-Emacs integration for [[https://github.com/max-sixty/worktrunk][worktrunk]] — the =wt= command-line
-tool for managing git worktrees in parallel AI agent workflows.
+Run one command inside Emacs to inspect, switch, create, merge, or remove worktrees while automatically following =wt= directory changes:
 
-worktrunk.el wraps the =wt= subcommands (=switch=, =list=, =remove=,
-=merge=, =step ...=) so they can be driven from inside Emacs.
-Read-only data (the worktree list, branch completion candidates) is
-fetched via =wt list --format=json= and consumed directly in Lisp.
-Interactive subcommands run in a fresh Emacs terminal buffer. The
-terminal output remains available after the command exits. A successful
-switch opens the destination in Dired if its terminal is still selected.
+#+begin_example
+  M-x worktrunk-list
+#+end_example
+
+| Workflow                   | Without =worktrunk.el= (External Shell)                                    | With =worktrunk.el= (Inside Emacs)                                                 |
+|----------------------------+----------------------------------------------------------------------------+------------------------------------------------------------------------------------|
+| Browse worktrees           | Switch to a terminal and run =wt list= manually                            | =M-x worktrunk-list= opens a live =tabulated-list-mode= dashboard with faces       |
+| Switch or create worktrees | Run =wt switch= in a shell, then manually navigate Dired in Emacs          | =M-x worktrunk-switch= / =worktrunk-create= follows the destination in Dired       |
+| Approve project hooks      | Leave Emacs to answer interactive TTY hook prompts                         | Respond directly in an Emacs terminal buffer (=shell=, =term=, =vterm=, or =eat=)  |
+| Review step diffs          | Pager blocks inside =TERM=dumb= buffers without syntax navigation          | =M-x worktrunk-step-diff= opens a read-only =diff-mode= buffer                     |
+| Remove or merge worktrees  | Stale Emacs buffers remain open on deleted worktree directories            | Prompts to close buffers visiting removed worktrees and refreshes =*worktrunk-list*= |
+
+Read-only queries (worktree tables and annotated branch completion candidates) run synchronously via =wt list --format=json= and are parsed directly in Emacs Lisp. Interactive subcommands run in a dedicated Emacs terminal buffer and preserve command output after exit.
 
 * Install
-=wt= itself must be installed and on =PATH=. Then install =worktrunk.el=
-through your preferred package manager. Sample using [[https://github.com/conao3/leaf.el][leaf.el]]:
+Install the =wt= binary from [[https://worktrunk.dev][worktrunk.dev]] and ensure it is on =PATH=. Then install =worktrunk.el= with [[https://github.com/conao3/leaf.el][leaf.el]] or =package-vc-install=:
 
 #+begin_src emacs-lisp
-  (leaf worktrunk :ensure t)
+  (leaf worktrunk
+    :vc (:url "https://github.com/conao3/worktrunk.el"))
 #+end_src
 
 * Usage
 ** Worktree list
-=M-x worktrunk-list= opens a =tabulated-list-mode= buffer showing each
-worktree with its branch, current marker, status, HEAD, path, and last
-commit message. The status column reports clean, dirty, conflicted, or
-prunable worktrees when =wt= supplies that information. Detached worktrees
-are labeled separately, and missing status data is left blank. The buffer
-is rebuilt from =wt list --format=json= on every refresh.
+=M-x worktrunk-list= opens (or reuses for the current repository) a =tabulated-list-mode= buffer displaying each worktree's branch, current marker, status, HEAD, path, and commit subject. The status column highlights clean, dirty, conflicted, and prunable worktrees.
 
-Default keybindings:
+Default keybindings in =worktrunk-list-mode=:
 
-| Key   | Command                  | Description                                    |
-|-------+--------------------------+------------------------------------------------|
-| =RET= | =worktrunk-list-find-file= | Open the worktree path with =dired=          |
-| =s=   | =worktrunk-list-switch=    | Switch to the worktree and open it in Dired   |
-| =c=   | =worktrunk-list-create=    | Create a new branch + worktree               |
-| =w=   | =worktrunk-list-copy-path= | Copy the exact worktree path to the kill ring |
-| =D=   | =worktrunk-list-remove=    | Remove the worktree (runs =wt remove=)       |
-| =m=   | =worktrunk-list-merge=     | Merge the worktree into the default branch   |
-| =g=   | =worktrunk-list-refresh=   | Reload the table                             |
+| Key     | Command                    | Description                                             |
+|---------+----------------------------+---------------------------------------------------------|
+| =RET=   | =worktrunk-list-find-file= | Open the worktree path in =dired= (or switch if absent) |
+| =s=     | =worktrunk-list-switch=    | Switch to the worktree and open it in Dired             |
+| =c=     | =worktrunk-list-create=    | Create a new branch and worktree                        |
+| =w=     | =worktrunk-list-copy-path= | Copy the exact worktree path to the kill ring           |
+| =D=     | =worktrunk-list-remove=    | Remove the worktree (=C-u D= passes =--force=)          |
+| =m=     | =worktrunk-list-merge=     | Merge the worktree into the default branch              |
+| =g=     | =worktrunk-list-refresh=   | Reload the worktree table (also bound via =revert-buffer=) |
 
-If the worktree that opened the list is removed, the list can use another
-listed worktree from the same repository. Press =g= to refresh stale rows.
+If the worktree that originally opened the list is removed, the buffer automatically falls back to another surviving worktree in the same repository.
 
 ** Top-level commands
-| Command                     | Description                                                  |
-|-----------------------------+--------------------------------------------------------------|
-| =worktrunk-switch=            | Switch to a worktree by branch name (with completion)        |
-| =worktrunk-create=            | Create a new branch and worktree (=wt switch --create=)    |
-| =worktrunk-remove=            | Remove a worktree (=wt remove=)                            |
-| =worktrunk-merge=             | Merge current branch into a target branch (=wt merge=)     |
-| =worktrunk-step-commit=       | =wt step commit=                                           |
-| =worktrunk-step-squash=       | =wt step squash=                                           |
-| =worktrunk-step-rebase=       | =wt step rebase=                                           |
-| =worktrunk-step-push=         | =wt step push=                                             |
-| =worktrunk-step-diff=         | =wt step diff=                                             |
+| Command                 | Description                                                        |
+|-------------------------+--------------------------------------------------------------------|
+| =worktrunk-switch=      | Switch to a worktree by branch name (with status/path annotations) |
+| =worktrunk-create=      | Create a new branch and worktree (=wt switch --create=)            |
+| =worktrunk-remove=      | Remove a worktree (=wt remove --foreground=; =C-u= passes =--force=) |
+| =worktrunk-merge=       | Merge the current branch into a target branch (=wt merge=)         |
+| =worktrunk-step-commit= | Run =wt step commit= in a terminal buffer                          |
+| =worktrunk-step-squash= | Run =wt step squash= in a terminal buffer                          |
+| =worktrunk-step-rebase= | Run =wt step rebase= in a terminal buffer                          |
+| =worktrunk-step-push=   | Run =wt step push= in a terminal buffer                            |
+| =worktrunk-step-diff=   | Display =wt step diff= output in a read-only =diff-mode= buffer    |
 
-A prefix argument to =worktrunk-switch= turns it into a "create new
-branch" prompt (=--create= with optional =--base=). A prefix argument
-to =worktrunk-remove= passes =--force=. In switch completion, remote-only
-branches from JSON schema 2 are qualified with their remote (for example,
-=origin/topic=). Run these commands from a local checkout, not a TRAMP buffer.
+A prefix argument to =worktrunk-switch= prompts to create a new branch (=--create= with an optional =--base= branch). Remote-only branches reported by JSON schema 2 are qualified with their remote name (for example, =origin/topic=). Run all commands from a local checkout rather than a TRAMP remote buffer.
 
 * Customize
 ** =worktrunk-executable=
-Path to the =wt= binary. Defaults to ="wt"=.
+Path or name of the =wt= binary. Defaults to ="wt"=.
 
 ** =worktrunk-terminal-backend=
 Terminal implementation used to run interactive =wt= subcommands.
 
-| Value    | Mode used     | Notes                                |
-|----------+---------------+--------------------------------------|
-| ='shell= | =shell-mode=  | Default. No additional dependencies. |
-| ='term=  | =term-mode=   | Built-in terminal emulator.          |
-| ='vterm= | =vterm-mode=  | Requires the =vterm= package.        |
-| ='eat=   | =eat-mode=    | Requires the =eat= package.          |
+| Value    | Mode used    | Notes                                |
+|----------+--------------+--------------------------------------|
+| ='shell= | =shell-mode= | Default. No external dependencies.   |
+| ='term=  | =term-mode=  | Built-in terminal emulator.          |
+| ='vterm= | =vterm-mode= | Requires the =vterm= package.        |
+| ='eat=   | =eat-mode=   | Requires the =eat= package.          |
 
-External packages are loaded on demand and an error is signalled if
-they are unavailable.
+External packages are loaded on demand and signal a =user-error= when unavailable.
 
 #+begin_src emacs-lisp
-  (setopt worktrunk-terminal-backend 'vterm)
+  (setq worktrunk-terminal-backend 'vterm)
 #+end_src
 
 ** =worktrunk-buffer-name-function=
-Function returning the terminal buffer name for a subcommand. Called
-with one string argument (the =wt= subcommand). Defaults to
-=worktrunk-default-buffer-name= which returns =*worktrunk SUBCOMMAND*=.
+Function returning the terminal buffer name for a subcommand. Called with one string argument (the =wt= subcommand). Defaults to =worktrunk-default-buffer-name=, which formats =*worktrunk SUBCOMMAND*=.
 
 * Information
 ** Community
-Any feedback or suggestions are welcome!
-
-You can use github issues, but you can also use [[https://conao3-support.slack.com/join/shared_invite/enQtNjUzMDMxODcyMjE1LWUwMjhiNTU3Yjk3ODIwNzAxMTgwOTkxNmJiN2M4OTZkMWY0NjI4ZTg4MTVlNzcwNDY2ZjVjYmRiZmJjZDU4MDE][Slack]]
-if you want a more casual conversation.
-
-You can also support the author on [[https://www.patreon.com/conao3][Patreon]].
+Feedback, bug reports, and pull requests are welcome via GitHub Issues. You can also join the [[https://conao3-support.slack.com/join/shared_invite/enQtNjUzMDMxODcyMjE1LWUwMjhiNTU3Yjk3ODIwNzAxMTgwOTkxNmJiN2M4OTZkMWY0NjI4ZTg4MTVlNzcwNDY2ZjVjYmRiZmJjZDU4MDE][Slack workspace]] or support the author on [[https://www.patreon.com/conao3][Patreon]].
 
 ** Contribution
-We welcome PR!
+Development uses [[https://nixos.org][Nix]] and [[https://github.com/conao3/keg.el][keg.el]].
 
-*** Require tools for testing
-- keg
-  #+begin_src shell
-    cd ~/
-    hub clone conao3/keg .keg
-    export PATH="$HOME/.keg/bin:$PATH"
-  #+end_src
-
-*** Running test
-Below operation flow is recommended.
 #+begin_src shell
-  git branch [feature-branch]       # Create branch named [feature-branch]
-  git checkout [feature-branch]     # Checkout branch named [feature-branch]
-
-  # <edit loop>
-  emacs worktrunk.el             # Edit something you want
-
-  make check                        # Build, lint and test worktrunk
-  git commit -am "brabra"           # Commit (auto-run test before commit)
-  # </edit loop>
-
-  hub fork                          # Create fork at GitHub
-  git push [user] [feature-branch]  # Push feature-branch to your fork
-  hub pull-request                  # Create pull-request
+  nix develop -c make check         # Run build, lint, tests, and elsmith version-check
+  nix fmt -- --ci                   # Verify Nix formatting
+  nix build --no-link               # Build the Emacs package derivation
 #+end_src
 
-** Migration
+Without Nix, install =keg.el= directly:
+
+#+begin_src shell
+  git clone --depth 1 https://github.com/conao3/keg.el.git ~/.keg
+  export PATH="$HOME/.keg/bin:$PATH"
+  make lint test
+#+end_src
+
+Screenshots of =worktrunk-list-mode= captured with synthetic fixture repositories belong under =docs/assets/=.
 
 ** License
 #+begin_example
@@ -164,5 +136,3 @@ Below operation flow is recommended.
 
 ** Author
 - Naoya Yamashita ([[https://github.com/conao3][conao3]])
-
-** Contributors
