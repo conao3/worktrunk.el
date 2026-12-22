@@ -204,6 +204,43 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
                (concat "'" (replace-regexp-in-string "'" "'\\''" arg t t) "'"))
              (cons program args) " "))
 
+(defvar worktrunk--active-directives nil
+  "Active temporary directive files awaiting cleanup.")
+
+(defvar-local worktrunk--directive-file nil
+  "Temporary directive file associated with the current terminal buffer.")
+
+(defun worktrunk--cleanup-directive (directive)
+  "Delete temporary DIRECTIVE file and untrack it."
+  (when directive
+    (setq worktrunk--active-directives
+          (delete directive worktrunk--active-directives))
+    (let ((file-name-handler-alist nil))
+      (ignore-errors (delete-file directive)))))
+
+(defun worktrunk--cleanup-all-directives ()
+  "Delete all remaining temporary directive files."
+  (dolist (directive (copy-sequence worktrunk--active-directives))
+    (worktrunk--cleanup-directive directive)))
+
+(add-hook 'kill-emacs-hook #'worktrunk--cleanup-all-directives)
+
+(defun worktrunk--resolve-directive-path (raw)
+  "Return a valid local directory from RAW directive contents, or nil."
+  (when (and (stringp raw) (not (string-empty-p raw)))
+    (let ((trimmed (if (string-match "\\r?\\n\\'" raw)
+                       (substring raw 0 (match-beginning 0))
+                     raw))
+          (file-name-handler-alist nil))
+      (cond
+       ((and (worktrunk--local-absolute-path-p raw)
+             (file-directory-p raw))
+        raw)
+       ((and (not (equal trimmed raw))
+             (worktrunk--local-absolute-path-p trimmed)
+             (file-directory-p trimmed))
+        trimmed)))))
+
 (defun worktrunk--run-in-terminal (subcommand &rest args)
   "Run `wt SUBCOMMAND ARGS...' through `worktrunk-terminal-backend'."
   (let* ((directory (worktrunk--current-directory))
@@ -224,7 +261,9 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
             (user-error "Unknown `worktrunk-terminal-backend': %S"
                         worktrunk-terminal-backend))
           (when (member subcommand '("switch" "remove" "merge"))
-            (setq directive (make-temp-file "worktrunk-cd-")))
+            (setq directive (let ((file-name-handler-alist nil))
+                              (make-temp-file "worktrunk-cd-")))
+            (push directive worktrunk--active-directives))
           (setenv "WORKTRUNK_DIRECTIVE_CD_FILE" directive)
           (setenv "WORKTRUNK_DIRECTIVE_EXEC_FILE" nil)
           (with-current-buffer buffer
@@ -235,29 +274,38 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
               (funcall handler buffer program (cons subcommand args))))
           (let* ((process (or (get-buffer-process buffer)
                               (user-error "Worktrunk %s failed to start" subcommand)))
-                 (sentinel (process-sentinel process)))
-            (set-process-sentinel
-             process (lambda (proc event)
-                       (when (memq (process-status proc) '(exit signal))
-                         (worktrunk--terminal-finished
-                          proc event sentinel subcommand directive))))
+                 (sentinel (process-sentinel process))
+                 (finish (lambda (proc event)
+                           (when (and (memq (process-status proc) '(exit signal))
+                                      (not (process-get proc 'worktrunk-finished)))
+                             (process-put proc 'worktrunk-finished t)
+                             (worktrunk--terminal-finished
+                              proc event sentinel subcommand directive)))))
             (with-current-buffer buffer
-              (add-hook 'kill-buffer-hook #'worktrunk--cancel-terminal nil t)
-              (setq started t)
-              (run-mode-hooks)))
+              (setq-local worktrunk--directive-file directive)
+              (add-hook 'kill-buffer-hook #'worktrunk--cancel-terminal nil t))
+            (set-process-sentinel process finish)
+            (when (memq (process-status process) '(exit signal))
+              (funcall finish process "finished\n"))
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer
+                (run-mode-hooks)))
+            (setq started t))
           buffer)
       (unless started
         (when (buffer-live-p buffer)
           (kill-buffer buffer))
-        (when directive
-          (ignore-errors (delete-file directive)))))))
+        (worktrunk--cleanup-directive directive)))))
 
 (defun worktrunk--cancel-terminal ()
   "Stop the Worktrunk process when its terminal buffer is killed."
-  (let ((process (get-buffer-process (current-buffer))))
+  (let ((process (get-buffer-process (current-buffer)))
+        (directive worktrunk--directive-file))
+    (setq-local worktrunk--directive-file nil)
     (when process
       (process-put process 'worktrunk-cancelled t)
-      (delete-process process))))
+      (ignore-errors (delete-process process)))
+    (worktrunk--cleanup-directive directive)))
 
 (defun worktrunk--terminal-finished (process event sentinel subcommand directive)
   "Handle PROCESS exit EVENT, its SENTINEL and the SUBCOMMAND's cd DIRECTIVE."
@@ -266,34 +314,50 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
         (success (and (eq (process-status process) 'exit)
                       (zerop (process-exit-status process))))
         (cancelled (process-get process 'worktrunk-cancelled))
-        destination)
+        raw destination read-failed)
     (set-process-sentinel process sentinel)
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (setq-local worktrunk--directive-file nil)))
     (when directive
       (unwind-protect
           (when (and success (not cancelled) (buffer-live-p buffer))
             (condition-case err
-                (with-temp-buffer
-                  (insert-file-contents directive)
-                  (setq destination (buffer-string)))
+                (let ((coding-system-for-read 'utf-8-unix)
+                      (file-name-handler-alist nil))
+                  (with-temp-buffer
+                    (insert-file-contents directive)
+                    (setq raw (buffer-string))))
               (file-error
+               (setq read-failed t)
                (message "Could not read Worktrunk directory change: %s"
                         (error-message-string err)))))
-        (ignore-errors (delete-file directive))))
+        (worktrunk--cleanup-directive directive)))
     (when sentinel
-      (funcall sentinel process event))
+      (let ((vterm-kill-buffer-on-exit nil)
+            (eat-kill-buffer-on-exit nil))
+        (funcall sentinel process event)))
     (when (and (not cancelled) (buffer-live-p buffer))
       (cond
        ((not success)
         (message "Worktrunk %s failed (status %s). See %s"
                  subcommand status (buffer-name buffer)))
-       ((and (worktrunk--local-absolute-path-p destination)
-             (file-directory-p destination))
-        (with-current-buffer buffer
-          (setq default-directory (file-name-as-directory destination)))
-        (when (and (equal subcommand "switch")
-                   (eq (window-buffer (selected-window)) buffer))
-          (save-current-buffer
-            (dired destination))))))))
+       ((and (not read-failed) (stringp raw) (not (string-empty-p raw)))
+        (setq destination (worktrunk--resolve-directive-path raw))
+        (if (not destination)
+            (message "Ignoring invalid Worktrunk directory change: %s"
+                     (string-trim-right raw "[\r\n]+"))
+          (with-current-buffer buffer
+            (setq default-directory (file-name-as-directory destination)))
+          (when (and (equal subcommand "switch")
+                     (eq (window-buffer (selected-window)) buffer)
+                     (not (window-dedicated-p (selected-window))))
+            (condition-case err
+                (save-current-buffer
+                  (dired destination))
+              (error
+               (message "Could not open Worktrunk directory %s: %s"
+                        destination (error-message-string err)))))))))))
 
 (defun worktrunk--run-shell (buffer program args)
   "Run PROGRAM with ARGS in the `shell-mode' BUFFER."
@@ -320,7 +384,8 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
   (let ((vterm-shell (worktrunk--shell-command program args))
         (vterm-kill-buffer-on-exit nil))
     (with-current-buffer buffer
-      (vterm-mode))))
+      (vterm-mode)
+      (setq-local vterm-kill-buffer-on-exit nil))))
 
 (defun worktrunk--run-eat (buffer program args)
   "Run PROGRAM with ARGS in the Eat BUFFER."
@@ -329,6 +394,7 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
   (let ((eat-kill-buffer-on-exit nil))
     (with-current-buffer buffer
       (eat-mode)
+      (setq-local eat-kill-buffer-on-exit nil)
       (eat-exec buffer "worktrunk" program nil args))))
 
 (defun worktrunk--worktrees (&optional with-branches with-remotes)
