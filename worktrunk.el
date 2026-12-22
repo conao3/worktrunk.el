@@ -238,6 +238,9 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
 (defvar-local worktrunk--directive-file nil
   "Temporary directive file associated with the current terminal buffer.")
 
+(defvar-local worktrunk--last-process nil
+  "Process started for the current terminal buffer.")
+
 (defun worktrunk--cleanup-directive (directive)
   "Delete temporary DIRECTIVE file and untrack it."
   (when directive
@@ -256,7 +259,7 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
 (defun worktrunk--resolve-directive-path (raw)
   "Return a valid local directory from RAW directive contents, or nil."
   (when (and (stringp raw) (not (string-empty-p raw)))
-    (let ((trimmed (if (string-match "\\r?\\n\\'" raw)
+    (let ((trimmed (if (string-match "\r?\n\\'" raw)
                        (substring raw 0 (match-beginning 0))
                      raw))
           (file-name-handler-alist nil))
@@ -385,6 +388,7 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
             (delay-mode-hooks
               (funcall handler buffer program (cons subcommand args))))
           (let* ((process (or (get-buffer-process buffer)
+                              (buffer-local-value 'worktrunk--last-process buffer)
                               (user-error "Worktrunk %s failed to start" subcommand)))
                  (sentinel (process-sentinel process))
                  (finish (lambda (proc event)
@@ -408,7 +412,10 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
           buffer)
       (unless started
         (when (buffer-live-p buffer)
-          (kill-buffer buffer))
+          (when-let* ((proc (get-buffer-process buffer)))
+            (set-process-query-on-exit-flag proc nil))
+          (let ((kill-buffer-query-functions nil))
+            (kill-buffer buffer)))
         (worktrunk--cleanup-directive directive)))))
 
 (defun worktrunk--cancel-terminal ()
@@ -483,9 +490,11 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
   (let ((process-connection-type t))
     (let (comint-exec-hook)
       (apply #'make-comint-in-buffer "worktrunk" buffer program nil args))
-    (with-current-buffer buffer
-      (shell-mode)
-      (run-mode-hooks 'comint-exec-hook))))
+    (let ((proc (get-buffer-process buffer)))
+      (with-current-buffer buffer
+        (shell-mode)
+        (setq-local worktrunk--last-process proc)
+        (run-mode-hooks 'comint-exec-hook)))))
 
 (defun worktrunk--run-term (buffer program args)
   "Run PROGRAM with ARGS in the `term-mode' BUFFER."
@@ -493,27 +502,31 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
   (with-current-buffer buffer
     (term-mode)
     (term-exec buffer "worktrunk" program nil args)
+    (setq-local worktrunk--last-process (get-buffer-process buffer))
     (term-char-mode)))
 
 (defun worktrunk--run-vterm (buffer program args)
   "Run PROGRAM with ARGS in the Vterm BUFFER."
   (unless (require 'vterm nil t)
     (user-error "Package `vterm' is not available"))
-  (let ((vterm-shell (worktrunk--shell-command program args))
-        (vterm-kill-buffer-on-exit nil))
-    (with-current-buffer buffer
-      (vterm-mode)
-      (setq-local vterm-kill-buffer-on-exit nil))))
+  (with-current-buffer buffer
+    (let ((vterm-shell (worktrunk--shell-command program args))
+          (vterm-kill-buffer-on-exit nil))
+      (vterm-mode))
+    (setq-local vterm-kill-buffer-on-exit nil)
+    (setq-local worktrunk--last-process (get-buffer-process buffer))))
 
 (defun worktrunk--run-eat (buffer program args)
   "Run PROGRAM with ARGS in the Eat BUFFER."
   (unless (require 'eat nil t)
     (user-error "Package `eat' is not available"))
-  (let ((eat-kill-buffer-on-exit nil))
-    (with-current-buffer buffer
-      (eat-mode)
-      (setq-local eat-kill-buffer-on-exit nil)
-      (eat-exec buffer "worktrunk" program nil args))))
+  (with-current-buffer buffer
+    (let ((eat-kill-buffer-on-exit nil))
+      (eat-mode))
+    (setq-local eat-kill-buffer-on-exit nil)
+    (let ((eat-kill-buffer-on-exit nil))
+      (eat-exec buffer "worktrunk" program nil args))
+    (setq-local worktrunk--last-process (get-buffer-process buffer))))
 
 (defun worktrunk--worktrees (&optional with-branches with-remotes)
   "Return parsed wt JSON list items.
