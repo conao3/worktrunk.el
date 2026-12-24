@@ -65,30 +65,37 @@
   '((:equal
      (let ((entry (worktrunk-list--entry
                    '((branch . "master")
-                     (path . "/tmp/foo")
-                     (commit (short_sha . "abc1234") (message . "init"))
-                     (is_current . t)))))
+                     (head (short_sha . "abc1234") (subject . "init"))
+                     (worktree (path . "/tmp/foo") (current . t))))))
        (list entry
              (get-text-property 0 'face (aref (cadr entry) 1))))
-     '((("master" . "/tmp/foo") ["master" "*" "" "abc1234" "/tmp/foo" "init"])
+     '((("master" . "/tmp/foo") ["master" "*" "" "" "init" "abc1234" "/tmp/foo"])
        worktrunk-current))
     (:equal
      (worktrunk-list--entry
       '((branch . "feature")
-        (path . "/tmp/feature")
-        (commit (short_sha . "deadbee") (message . "wip"))
-        (is_current . :json-false)))
-     '(("feature" . "/tmp/feature") ["feature" "" "" "deadbee" "/tmp/feature" "wip"]))
+        (head (short_sha . "deadbee") (subject . "wip"))
+        (worktree (path . "/tmp/feature") (current . :json-false))
+        (default_branch (ahead . 2) (behind . 1))))
+     '(("feature" . "/tmp/feature")
+       ["feature" "" "" "+2/-1" "wip" "deadbee" "/tmp/feature"]))
     (:equal
-     (let ((entry (worktrunk-list--entry
-                   '((branch)
-                     (path)
-                     (commit)
-                     (is_current . :json-false)))))
+     (let ((entry (worktrunk-list--entry '((branch) (head)))))
        (list entry
              (get-text-property 0 'face (aref (cadr entry) 2))))
-     '(((nil) ["(no branch)" "" "No worktree" "" "" ""])
-       worktrunk-status-prunable))))
+     '(((nil) ["(no branch)" "" "No worktree" "" "" "" ""])
+       worktrunk-status-prunable))
+    (:equal
+     (mapcar #'worktrunk-list--divergence
+             '(((default_branch (ahead . 0) (behind . 0)))
+               ((default_branch (ahead) (behind)))
+               ((branch . "main"))))
+     '("+0/-0" "" ""))
+    (:equal
+     (with-temp-buffer
+       (worktrunk-list-mode)
+       (mapcar #'car (append tabulated-list-format nil)))
+     '("Branch" "Cur" "Status" "Ahead/Behind" "Message" "HEAD" "Path"))))
 
 (cort-deftest worktrunk/known-backend-handlers
   '((:eq (fboundp 'worktrunk--run-shell) t)
@@ -186,12 +193,28 @@
          "printf '%s\\n' 'warning on stderr' >&2
 printf '%s\\n' '{\"schema\":2,\"items\":[{\"branch\":\"main\",\"head\":{\"short_sha\":\"abc1234\",\"subject\":\"init\"},\"worktree\":{\"path\":\"/tmp/a b\",\"current\":true}},{\"branch\":null,\"worktree\":{\"path\":\"/tmp/d\\ne\",\"detached\":true}}]}'"
        (mapcar #'worktrunk-list--entry (worktrunk--worktrees)))
-     '((("main" . "/tmp/a b") ["main" "*" "" "abc1234" "/tmp/a b" "init"])
-       ((nil . "/tmp/d\ne") ["(detached)" "" "" "" "/tmp/d e" ""])))
+     '((("main" . "/tmp/a b") ["main" "*" "" "" "init" "abc1234" "/tmp/a b"])
+       ((nil . "/tmp/d\ne") ["(detached)" "" "" "" "" "" "/tmp/d e"])))
     (:equal
      (worktrunk-test--with-wt "echo '[{\"branch\":\"main\",\"path\":\"/tmp/a b\"}]'"
-       (worktrunk--branch-names t t))
-     '("main"))
+       (condition-case err
+           (worktrunk--worktrees)
+         (user-error (error-message-string err))))
+     "Unsupported Worktrunk list JSON format (wt 0.84.0 or later is required)")
+    (:equal
+     ;; The user's [list] configuration cannot slow down or widen a query.
+     (worktrunk-test--with-wt
+         "printf '%s|' \"$*\" \"$WORKTRUNK_LIST__JSON_SCHEMA\" \"$WORKTRUNK_LIST__FULL\" \"$WORKTRUNK_LIST__BRANCHES\" \"$WORKTRUNK_LIST__REMOTES\" >> log
+echo '{\"schema\":2,\"items\":[]}'"
+       (let ((process-environment
+              (append '("WORKTRUNK_LIST__FULL=true" "WORKTRUNK_LIST__JSON_SCHEMA=1")
+                      process-environment)))
+         (worktrunk--worktrees)
+         (worktrunk--branch-names)
+         (with-temp-buffer
+           (insert-file-contents "log")
+           (buffer-string))))
+     "list --format=json|2|false|false|false|list --format=json --minimal|2|false|false|false|")
     (:equal
      (worktrunk-test--with-wt "echo '{\"schema\":2,\"items\":[]}'"
        (worktrunk--worktrees))
@@ -200,7 +223,7 @@ printf '%s\\n' '{\"schema\":2,\"items\":[{\"branch\":\"main\",\"head\":{\"short_
 (cort-deftest worktrunk/list-status
   '((:equal
      (worktrunk-test--with-wt
-         "echo '{\"schema\":2,\"items\":[{\"branch\":\"clean\",\"worktree\":{\"path\":\"/tmp/clean\",\"changes\":{\"staged\":false,\"modified\":false,\"untracked\":false,\"renamed\":false,\"deleted\":false}}},{\"branch\":null,\"worktree\":{\"path\":\"/tmp/detached\",\"changes\":{\"untracked\":true}}},{\"branch\":\"gone\",\"worktree\":{\"path\":\"/tmp/gone\",\"prunable\":{\"reason\":\"gone\"}}},{\"branch\":\"bare\",\"head\":null,\"worktree\":{\"path\":\"/tmp/bare\",\"changes\":null}},{\"branch\":\"no-tree\"}]}'"
+         "echo '{\"schema\":2,\"items\":[{\"branch\":\"clean\",\"worktree\":{\"path\":\"/tmp/clean\",\"changes\":{\"staged\":false,\"modified\":false,\"untracked\":false,\"renamed\":false,\"deleted\":false,\"conflicted\":false}}},{\"branch\":null,\"worktree\":{\"path\":\"/tmp/detached\",\"changes\":{\"untracked\":true}}},{\"branch\":\"gone\",\"worktree\":{\"path\":\"/tmp/gone\",\"prunable\":{\"reason\":\"gone\"}}},{\"branch\":\"bare\",\"head\":null,\"worktree\":{\"path\":\"/tmp/bare\",\"changes\":null}},{\"branch\":\"no-tree\"}]}'"
        (mapcar (lambda (item)
                  (let ((cell (aref (cadr (worktrunk-list--entry item)) 2)))
                    (list (substring-no-properties cell)
@@ -212,21 +235,39 @@ printf '%s\\n' '{\"schema\":2,\"items\":[{\"branch\":\"main\",\"head\":{\"short_
        ("" nil)
        ("No worktree" worktrunk-status-prunable)))
     (:equal
-     (worktrunk-test--with-wt
-         "echo '[{\"branch\":\"legacy\",\"path\":\"/tmp/legacy\",\"working_tree\":{\"renamed\":true}},{\"branch\":\"conflict\",\"path\":\"/tmp/conflict\",\"operation_state\":\"conflicts\"}]'"
-       (mapcar (lambda (item)
-                 (let ((cell (aref (cadr (worktrunk-list--entry item)) 2)))
-                   (list (substring-no-properties cell)
-                         (get-text-property 0 'face cell))))
-               (worktrunk--worktrees)))
-     '(("Dirty" worktrunk-status-dirty)
-       ("Conflicted" worktrunk-status-conflicted)))))
+     (mapcar
+      (lambda (worktree)
+        (let ((status (worktrunk-list--status `((worktree . ,worktree)) "/tmp/a")))
+          (list status (worktrunk-list--status-face status))))
+      (let ((clean '((staged . :json-false) (modified . :json-false)
+                     (untracked . :json-false) (renamed . :json-false)
+                     (deleted . :json-false))))
+        `(((changes . ((conflicted . t) ,@clean)) (operation . "rebase"))
+          ((changes . ((conflicted . :json-false) ,@clean)) (operation . "rebase"))
+          ((operation . "merge"))
+          ((operation . "cherry_pick"))
+          ((operation . "revert"))
+          ((operation . "bisect") (locked (reason . "usb")))
+          ((changes . ((conflicted . :json-false) ,@clean)) (locked (reason)))
+          ((changes (renamed . t)) (locked (reason . "usb")))
+          ((changes (renamed . t)))
+          ((changes . ((conflicted) ,@clean))))))
+     '(("Conflicted" worktrunk-status-conflicted)
+       ("Rebasing" worktrunk-status-operation)
+       ("Merging" worktrunk-status-operation)
+       ("Cherry-picking" worktrunk-status-operation)
+       ("Reverting" worktrunk-status-operation)
+       ("Bisecting" worktrunk-status-operation)
+       ("Locked" worktrunk-status-locked)
+       ("Dirty, Locked" worktrunk-status-dirty)
+       ("Dirty" worktrunk-status-dirty)
+       ("" nil)))))
 
 (cort-deftest worktrunk/remote-branch-completion
   '((:equal
      (worktrunk-test--with-wt
-         "test \"$*\" = 'list --format=json --branches --remotes' || exit 9
-echo '{\"schema\":2,\"items\":[{\"branch\":\"topic\",\"worktree\":{\"path\":\"/tmp/topic\",\"changes\":{\"staged\":false,\"modified\":false,\"untracked\":false,\"renamed\":false,\"deleted\":false}}},{\"branch\":\"topic\"},{\"branch\":\"topic\",\"remote\":\"origin\"},{\"branch\":\"topic\",\"remote\":\"upstream\"},{\"branch\":null},{\"branch\":\"legacy\",\"remote\":{\"name\":\"origin\"}}]}'"
+         "test \"$*\" = 'list --format=json --minimal --branches --remotes' || exit 9
+echo '{\"schema\":2,\"items\":[{\"branch\":\"topic\",\"worktree\":{\"path\":\"/tmp/topic\",\"locked\":{\"reason\":\"usb\"}}},{\"branch\":\"topic\"},{\"branch\":\"topic\",\"remote\":\"origin\"},{\"branch\":\"topic\",\"remote\":\"upstream\"},{\"branch\":null}]}'"
        (let (captured-props captured-table)
          (cl-letf (((symbol-function 'completing-read)
                     (lambda (_prompt collection &rest _args)
@@ -239,8 +280,8 @@ echo '{\"schema\":2,\"items\":[{\"branch\":\"topic\",\"worktree\":{\"path\":\"/t
                    (funcall (plist-get captured-props :annotation-function) "topic")
                    (funcall (plist-get captured-props :annotation-function) "origin/topic"))))))
      '("topic"
-       ("topic" "origin/topic" "upstream/topic" "legacy")
-       "  Clean  /tmp/topic"
+       ("topic" "origin/topic" "upstream/topic")
+       "  Locked  /tmp/topic"
        "  No worktree"))))
 
 (cort-deftest worktrunk/invalid-list-json
@@ -258,17 +299,18 @@ echo '{\"schema\":2,\"items\":[{\"branch\":\"topic\",\"worktree\":{\"path\":\"/t
                                                  (error-message-string err))
                                 (cl-set-difference (buffer-list) before))))
                      (worktrunk-test--cleanup-new-buffers before)))))
-             '("printf ''" "echo '{'" "echo '[] []'" "echo '[null,2]'"
-               "echo '[{\"path\":\"relative\"}]'"
-               "echo '[{\"path\":\"/ssh:example.invalid:/repo\"}]'"
-               "echo '[{\"path\":\"/:/ssh:example.invalid:/repo\"}]'"))
-     '((t nil) (t nil) (t nil) (t nil) (t nil) (t nil) (t nil)))
+             '("printf ''" "echo '{'" "echo '[] []'" "printf '\"\\\\377\"'"
+               "echo '{\"schema\":2,\"items\":[null,2]}'"
+               "echo '{\"schema\":2,\"items\":[{\"worktree\":{\"path\":\"relative\"}}]}'"
+               "echo '{\"schema\":2,\"items\":[{\"worktree\":{\"path\":\"/ssh:example.invalid:/repo\"}}]}'"
+               "echo '{\"schema\":2,\"items\":[{\"worktree\":{\"path\":\"/:/ssh:example.invalid:/repo\"}}]}'"))
+     '((t nil) (t nil) (t nil) (t nil) (t nil) (t nil) (t nil) (t nil)))
     (:equal
      (worktrunk-test--with-wt "echo '{\"schema\":3,\"items\":[]}'"
        (condition-case err
            (worktrunk--worktrees)
          (user-error (error-message-string err))))
-     "Unsupported Worktrunk list JSON format")))
+     "Unsupported Worktrunk list JSON format (wt 0.84.0 or later is required)")))
 
 (cort-deftest worktrunk/list-failure
   '((:equal
@@ -641,7 +683,8 @@ exit 2"
 printf '%s\\n' \"$PWD/dest\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\""
        (let ((destination (expand-file-name "dest"))
              (before (buffer-list))
-             other-buf terminal1 terminal2)
+             (inhibit-message t)
+             other-buf terminal1 terminal2 unselected-message)
          (make-directory destination)
          (unwind-protect
              (save-window-excursion
@@ -651,6 +694,13 @@ printf '%s\\n' \"$PWD/dest\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\""
                  (switch-to-buffer other-buf)
                  (when-let* ((proc (get-buffer-process terminal1)))
                    (worktrunk-test--wait proc))
+                 (setq unselected-message
+                       (with-current-buffer "*Messages*"
+                         (save-excursion
+                           (goto-char (point-max))
+                           (and (search-backward
+                                 (concat "Worktrunk switched to " destination) nil t)
+                                t))))
                  (let ((unselected-ok
                         (and (eq (window-buffer (selected-window)) other-buf)
                              (equal (buffer-local-value 'default-directory terminal1)
@@ -662,11 +712,12 @@ printf '%s\\n' \"$PWD/dest\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\""
                          (worktrunk-test--wait proc))
                      (set-window-dedicated-p (selected-window) nil))
                    (list unselected-ok
+                         unselected-message
                          (eq (window-buffer (selected-window)) terminal2)
                          (equal (buffer-local-value 'default-directory terminal2)
                                 (file-name-as-directory destination))))))
            (worktrunk-test--cleanup-new-buffers before))))
-     '(t t t))
+     '(t t t t))
     (:equal
      ;; Non-empty invalid directive emits warning message (`BC-04`).
      (worktrunk-test--with-wt
@@ -690,6 +741,66 @@ printf '%s\\n' \"$PWD/dest\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\""
                              messages))))
            (worktrunk-test--cleanup-new-buffers before))))
      t)))
+
+(cort-deftest worktrunk/after-switch-function
+  '((:equal
+     (mapcar
+      (lambda (make-function)
+        (worktrunk-test--with-wt
+            "printf '%s\\n' \"$PWD/dest\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\""
+          (let* ((destination (expand-file-name "dest"))
+                 (before (buffer-list))
+                 (worktrunk-terminal-backend 'shell)
+                 called messages terminal
+                 (worktrunk-after-switch-function
+                  (funcall make-function (lambda (dir) (setq called dir)))))
+            (make-directory destination)
+            (unwind-protect
+                (cl-letf (((symbol-function 'message)
+                           (lambda (fmt &rest args)
+                             (push (apply #'format fmt args) messages))))
+                  (save-window-excursion
+                    (setq terminal (worktrunk-switch "topic"))
+                    (when-let* ((proc (get-buffer-process terminal)))
+                      (worktrunk-test--wait proc))
+                    (list (equal called destination)
+                          (eq (window-buffer (selected-window)) terminal)
+                          (equal (buffer-local-value 'default-directory terminal)
+                                 (file-name-as-directory destination))
+                          (mapcar (lambda (text)
+                                    (replace-regexp-in-string
+                                     (regexp-quote destination) "DEST" text t t))
+                                  messages))))
+              (worktrunk-test--cleanup-new-buffers before)))))
+      (list #'identity
+            #'ignore
+            (lambda (_record) (lambda (_dir) (error "Boom")))))
+     '((t t t nil)
+       (nil t t ("Worktrunk switched to DEST"))
+       (nil t t ("Could not open Worktrunk directory DEST: Boom"))))))
+
+(cort-deftest worktrunk/remove-confirmation
+  '((:equal
+     (mapcar
+      (lambda (case)
+        (let ((current-prefix-arg (car case))
+              prompts calls)
+          (cl-letf (((symbol-function 'worktrunk--read-branch)
+                     (lambda (&rest _args) "topic"))
+                    ((symbol-function 'worktrunk--resolve-removed-path) #'ignore)
+                    ((symbol-function 'yes-or-no-p)
+                     (lambda (prompt) (push prompt prompts) (cdr case)))
+                    ((symbol-function 'worktrunk--run-in-terminal)
+                     (lambda (&rest args) (push args calls))))
+            (list (condition-case err
+                      (progn (call-interactively #'worktrunk-remove) nil)
+                    (user-error (error-message-string err)))
+                  prompts calls))))
+      '((nil . nil) ((4) . t) ((4) . nil)))
+     '((nil nil (("remove" "--foreground" "--" "topic")))
+       (nil ("Force remove worktree for `topic'? ")
+            (("remove" "--force" "--foreground" "--" "topic")))
+       ("Removal canceled" ("Force remove worktree for `topic'? ") nil)))))
 
 (cort-deftest worktrunk/step-diff
   '((:equal
@@ -729,7 +840,7 @@ printf 'diff --git a/a.txt b/a.txt\\n--- a/a.txt\\n+++ b/a.txt\\n@@ -1 +1 @@\\n-
              (worktrunk-list-mode)
              (setq tabulated-list-entries
                    (list (worktrunk-list--entry
-                          `((branch . "topic") (path . ,path)))))
+                          `((branch . "topic") (worktree (path . ,path))))))
              (tabulated-list-print)
              (goto-char (point-min))
              (let ((target (worktrunk-list--current-target)))
@@ -847,7 +958,7 @@ esac"
            (kill-ring-yank-pointer nil)
            (interprogram-cut-function nil)
            (before (buffer-list))
-           list-buffer reused-from-sub reused-from-other
+           list-buffer same-window reused-from-sub reused-from-other
            visiting-buf closed-after-remove auto-refreshed-count
            revert-refreshed-ok terminal remove-terminal)
       (dolist (var '("GIT_DIR" "GIT_WORK_TREE" "GIT_COMMON_DIR" "GIT_INDEX_FILE"
@@ -879,9 +990,12 @@ esac"
       (unwind-protect
           (save-window-excursion
             (setq visiting-buf (find-file-noselect visited-file))
+            (delete-other-windows)
             (let ((default-directory (file-name-as-directory origin)))
               (worktrunk-list)
-              (setq list-buffer (current-buffer)))
+              (setq list-buffer (current-buffer)
+                    same-window (and (eq (window-buffer (selected-window)) list-buffer)
+                                     (one-window-p))))
             ;; Reopening from a subdirectory or sibling worktree reuses the buffer (`BC-03`).
             (let ((default-directory (file-name-as-directory origin-sub)))
               (worktrunk-list)
@@ -920,7 +1034,8 @@ esac"
             (let ((mode (buffer-local-value
                          'major-mode (window-buffer (selected-window)))))
               (with-current-buffer list-buffer
-                (list reused-from-sub
+                (list same-window
+                      reused-from-sub
                       reused-from-other
                       revert-refreshed-ok
                       closed-after-remove
@@ -935,7 +1050,7 @@ esac"
         (worktrunk-test--cleanup-new-buffers before)))))
 
 (cort-deftest worktrunk/list-workflow
-  '((:equal (worktrunk-test--list-workflow) '(t t t t 1 t dired-mode t t))))
+  '((:equal (worktrunk-test--list-workflow) '(t t t t t 1 t dired-mode t t))))
 
 (cort-deftest worktrunk/list-all-worktrees-gone
   '((:equal

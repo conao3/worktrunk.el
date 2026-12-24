@@ -17,11 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         emacs_version:
-          - '26.1'
-          - '27.2'
-          - '28.2'
-          - '29.4'
-          - '30.2'
           - '31.1'
           - 'snapshot'
         include:
@@ -38,6 +33,32 @@ jobs:
           echo "$HOME/.keg/bin" >> "$GITHUB_PATH"
       - name: Run lint and tests
         run: make lint test
+
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      WORKTRUNK_VERSION: '0.84.0'
+      WORKTRUNK_SHA256: '6a6b2fe1fc630f94402b931b7120c8feecd6d10761c6f36b3aa913c041c61fd5'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: purcell/setup-emacs@v8.0
+        with:
+          version: '31.1'
+      - name: Install keg
+        run: |
+          git clone --depth 1 https://github.com/conao3/keg.el.git "$HOME/.keg"
+          echo "$HOME/.keg/bin" >> "$GITHUB_PATH"
+      - name: Install wt
+        working-directory: ${{ runner.temp }}
+        run: |
+          name=worktrunk-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 -o "$name.tar.xz" \
+            "https://github.com/max-sixty/worktrunk/releases/download/v$WORKTRUNK_VERSION/$name.tar.xz"
+          echo "$WORKTRUNK_SHA256  $name.tar.xz" | sha256sum --check --strict
+          tar -xJf "$name.tar.xz"
+          echo "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Run end-to-end tests
+        run: make test-e2e
 
   nix:
     runs-on: ubuntu-latest

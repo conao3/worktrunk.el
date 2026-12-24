@@ -10,7 +10,7 @@ SRCS         := $(filter-out %-autoloads.el,$(wildcard *.el))
 
 ##################################################
 
-.PHONY: all help build lint test version-check check clean
+.PHONY: all help build lint test test-e2e version-check check clean
 
 all: help
 
@@ -22,8 +22,9 @@ help:
 	$(info   - make build         # Compile Elisp files)
 	$(info   - make lint          # Lint Elisp files)
 	$(info   - make test          # Compile Elisp files and test $(PACKAGE_NAME))
+	$(info   - make test-e2e      # Test $(PACKAGE_NAME) against the real wt binary on PATH)
 	$(info   - make version-check # Check uses of functions newer than the minimum Emacs)
-	$(info   - make check         # Build, lint, test and version-check)
+	$(info   - make check         # Build, lint, test, test-e2e and version-check)
 	$(info )
 	$(info Cleaning)
 	$(info ========)
@@ -44,6 +45,9 @@ lint: build
 test: build
 	keg exec $(EMACS) --batch -L . -l test/$(PACKAGE_NAME)-tests.el -f cort-test-run
 
+test-e2e: build
+	keg exec $(EMACS) --batch -L . -l test/$(PACKAGE_NAME)-e2e-tests.el -f cort-test-run
+
 version-check:
 	@status=0; for f in $(SRCS); do \
 	  json=$$($(ELSMITH) check check-file --file "$$f" --output json) || exit 1; \
@@ -51,7 +55,7 @@ version-check:
 	  if [ -n "$$out" ]; then printf '%s\n' "$$out" | sed "s|^|$$f:|"; status=1; fi; \
 	done; exit $$status
 
-check: build lint test version-check
+check: build lint test test-e2e version-check
 
 clean:
 	keg clean

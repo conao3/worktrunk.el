@@ -55,6 +55,7 @@
             pkgs.git
             pkgs.gnumake
             pkgs.jq
+            pkgs.worktrunk
             inputs.keg.packages.${system}.default
             inputs.elsmith.packages.${system}.default
           ];
