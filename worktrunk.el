@@ -781,6 +781,7 @@ TARGET defaults to the repository's default branch."
     (define-key map (kbd "s") #'worktrunk-list-switch)
     (define-key map (kbd "c") #'worktrunk-list-create)
     (define-key map (kbd "w") #'worktrunk-list-copy-path)
+    (define-key map (kbd "P") #'worktrunk-cleanup-preview)
     (define-key map (kbd "D") #'worktrunk-list-remove)
     (define-key map (kbd "m") #'worktrunk-list-merge)
     (define-key map (kbd "g") #'worktrunk-list-refresh)
@@ -1072,6 +1073,107 @@ With prefix arg or non-nil FORCE, pass --force."
             (worktrunk-list-mode)
             (setq worktrunk-list--origin directory)
             (worktrunk-list--display data)))))
+    (pop-to-buffer-same-window buffer)))
+
+(defun worktrunk--unpushed-count (path)
+  "Count commits at PATH unreachable from remote-tracking refs.
+Return nil when Git cannot determine the count."
+  (when (and (file-directory-p path) (executable-find "git"))
+    (with-temp-buffer
+      (let ((default-directory (file-name-as-directory path)))
+        (when (and (equal 0 (call-process "git" nil '(t nil) nil
+                                          "rev-list" "--count" "HEAD"
+                                          "--not" "--remotes"))
+                   (string-match-p "\\`[0-9]+\\'" (string-trim (buffer-string))))
+          (string-to-number (buffer-string)))))))
+
+(defun worktrunk--cleanup-entry (item)
+  "Build a cleanup preview row for worktree ITEM."
+  (when-let* ((path (worktrunk--item-path item)))
+    (let* ((tree (worktrunk--field 'worktree item))
+           (branch (worktrunk--text-field 'branch item))
+           (sha (worktrunk--text-field 'sha (worktrunk--field 'head item)))
+           (status (worktrunk-list--status item path))
+           (count (worktrunk--unpushed-count path))
+           (buffers (worktrunk--buffers-in-directory path))
+           (modified (seq-filter #'buffer-modified-p buffers))
+           (reason (cond
+                    (modified "UNSAVED")
+                    ((eq t (worktrunk--field 'main tree)) "Main")
+                    ((eq t (worktrunk--field 'current tree)) "Current")
+                    ((not (equal status "Clean")) "Check Git")
+                    ((not (and count sha)) "Unknown")
+                    ((> count 0) "Unpushed")))
+           (names (mapconcat
+                   (lambda (buf)
+                     (if (memq buf modified)
+                         (propertize (concat "* " (buffer-name buf)) 'face 'warning)
+                       (buffer-name buf)))
+                   buffers ", ")))
+      (list (list path branch sha reason)
+            (vector (if reason (propertize reason 'face 'warning) "Ready")
+                    (if (string-empty-p status) "Unknown" status)
+                    (if count (number-to-string count) "?")
+                    (replace-regexp-in-string "[[:cntrl:]]" " " (or branch "(detached)"))
+                    (replace-regexp-in-string "[[:cntrl:]]" " "
+                                              (concat path "   " names)))))))
+
+(defun worktrunk--cleanup-entries ()
+  "Collect preview entries for all local worktrees."
+  (delq nil (mapcar #'worktrunk--cleanup-entry (worktrunk--worktrees))))
+
+(defun worktrunk-cleanup-refresh (&optional _ignore-auto _noconfirm)
+  "Recheck all worktrees in the cleanup preview."
+  (interactive)
+  (setq tabulated-list-entries (worktrunk--cleanup-entries))
+  (tabulated-list-print t))
+
+(defun worktrunk-cleanup-remove ()
+  "Confirm removal of the ready worktree at point and recheck it."
+  (interactive)
+  (let* ((id (worktrunk-list--current-id))
+         (path (car id))
+         (reason (nth 3 id)))
+    (when reason
+      (user-error "Removal blocked (%s).  Press g to recheck" reason))
+    (when (worktrunk--confirm-remove path nil)
+      (worktrunk-cleanup-refresh)
+      (unless (and (assoc id tabulated-list-entries)
+                   (not (seq-some #'buffer-modified-p
+                                  (worktrunk--buffers-in-directory path))))
+        (user-error "Worktree changed.  Review the refreshed preview"))
+      (let ((worktrunk--pending-removed-path (file-name-as-directory path)))
+        (worktrunk-remove path)))))
+
+(defvar worktrunk-cleanup-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "D") #'worktrunk-cleanup-remove)
+    (define-key map (kbd "s") #'forward-line)
+    (define-key map (kbd "g") #'worktrunk-cleanup-refresh)
+    map)
+  "Keymap for `worktrunk-cleanup-mode'.")
+
+(define-derived-mode worktrunk-cleanup-mode tabulated-list-mode "Worktrunk Cleanup"
+  "Review worktrees before removing them.
+\\{worktrunk-cleanup-mode-map}"
+  (setq-local tabulated-list-format
+              [("Removal" 12 t) ("Git" 15 t) ("Unpushed" 9 nil)
+               ("Branch" 24 t) ("Path and buffers (* unsaved)" 0 nil)])
+  (setq-local revert-buffer-function #'worktrunk-cleanup-refresh)
+  (setq-local mode-line-process "  D remove   s skip   g refresh   q quit")
+  (tabulated-list-init-header))
+
+;;;###autoload
+(defun worktrunk-cleanup-preview ()
+  "Preview worktree cleanup and flag unsaved buffers and local changes."
+  (interactive)
+  (let* ((default-directory (worktrunk--current-directory))
+         (entries (worktrunk--cleanup-entries))
+         (buffer (generate-new-buffer "*worktrunk-cleanup*")))
+    (with-current-buffer buffer
+      (worktrunk-cleanup-mode)
+      (setq tabulated-list-entries entries)
+      (tabulated-list-print))
     (pop-to-buffer-same-window buffer)))
 
 (provide 'worktrunk)

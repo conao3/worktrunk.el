@@ -28,6 +28,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'ert)
 (require 'cort)
 (require 'worktrunk)
 
@@ -217,5 +218,78 @@ of wt turns on every [list] option that would change a query."
                (worktrunk-e2e--finish (worktrunk-remove "dirty" t))
                (file-directory-p dirty))))
      '(nil t 0 nil))))
+
+(defun worktrunk-e2e--cleanup-row (path)
+  "Move to the cleanup entry for PATH and return its columns."
+  (goto-char (point-min))
+  (while (and (not (eobp)) (not (equal path (car (tabulated-list-get-id)))))
+    (forward-line))
+  (should (tabulated-list-get-entry)))
+
+(ert-deftest worktrunk-cleanup-unsaved ()
+  (worktrunk-e2e--with-repo
+   (let* ((path (worktrunk-e2e--worktree "review"))
+          (file (expand-file-name "note.txt" path))
+          (buf (generate-new-buffer "review-note")))
+     (worktrunk-e2e--git "worktree" "add" "-b" "review" path)
+     (with-current-buffer buf
+       (setq buffer-file-name file))
+     (worktrunk-cleanup-preview)
+     (should (string-match-p "review-note" (aref (worktrunk-e2e--cleanup-row path) 4)))
+     (cl-letf (((symbol-function 'worktrunk-remove)
+                (lambda (&rest _) (ert-fail "Unexpected removal")))
+               ((symbol-function 'worktrunk--confirm-remove)
+                (lambda (&rest _)
+                  (with-current-buffer buf (insert "unsaved"))
+                  t)))
+       (should-error (worktrunk-cleanup-remove) :type 'user-error)
+       (let ((row (worktrunk-e2e--cleanup-row path)))
+         (should (equal "UNSAVED" (aref row 0)))
+         (should (string-match-p "[*] review-note" (aref row 4))))
+       (should-error (worktrunk-cleanup-remove) :type 'user-error)
+       (should (buffer-modified-p buf))
+       (should (file-exists-p file))))))
+
+(ert-deftest worktrunk-cleanup-git-state ()
+  (worktrunk-e2e--with-repo
+   (let ((path (worktrunk-e2e--worktree "local")))
+     (worktrunk-e2e--git "worktree" "add" "-b" "local" path)
+     (with-temp-file (expand-file-name "new.txt" path) (insert "new"))
+     (worktrunk-cleanup-preview)
+     (should (equal "Dirty" (aref (worktrunk-e2e--cleanup-row path) 1)))
+     (should-error (worktrunk-cleanup-remove) :type 'user-error)
+     (worktrunk-e2e--git "-C" path "add" ".")
+     (worktrunk-e2e--git "-C" path "commit" "-m" "Local")
+     (worktrunk-cleanup-refresh)
+     (let ((row (worktrunk-e2e--cleanup-row path)))
+       (should (equal "Unpushed" (aref row 0)))
+       (should (equal "1" (aref row 2))))
+     (should-error (worktrunk-cleanup-remove) :type 'user-error))))
+
+(ert-deftest worktrunk-cleanup-unknown-count ()
+  (worktrunk-e2e--with-repo
+   (let ((path (worktrunk-e2e--worktree "unknown")))
+     (worktrunk-e2e--git "worktree" "add" "-b" "unknown" path)
+     (worktrunk-cleanup-preview)
+     (should (equal "Ready" (aref (worktrunk-e2e--cleanup-row path) 0)))
+     (cl-letf (((symbol-function 'worktrunk--unpushed-count) (lambda (_) nil)))
+       (should-error (worktrunk-cleanup-remove) :type 'user-error)
+       (should (equal "Unknown" (aref (worktrunk-e2e--cleanup-row path) 0)))
+       (should (file-directory-p path))))))
+
+(ert-deftest worktrunk-cleanup-confirm ()
+  (worktrunk-e2e--with-repo
+   (let ((path (worktrunk-e2e--worktree "ready")))
+     (worktrunk-e2e--git "worktree" "add" "-b" "ready" path)
+     (worktrunk-cleanup-preview)
+     (should (equal "Main" (aref (tabulated-list-get-entry) 0)))
+     (should-error (worktrunk-cleanup-remove) :type 'user-error)
+     (call-interactively (key-binding (kbd "s")))
+     (should (equal "Ready" (aref (tabulated-list-get-entry) 0)))
+     (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) nil)))
+       (should-not (worktrunk-cleanup-remove)))
+     (should (file-directory-p path))
+     (should (zerop (worktrunk-e2e--finish (worktrunk-cleanup-remove))))
+     (should-not (file-directory-p path)))))
 
 ;;; worktrunk-e2e-tests.el ends here

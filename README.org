@@ -83,11 +83,27 @@ Default keybindings in =worktrunk-list-mode=:
 | =s=     | =worktrunk-list-switch=    | Switch to the worktree and follow it                    |
 | =c=     | =worktrunk-list-create=    | Create a new branch and worktree                        |
 | =w=     | =worktrunk-list-copy-path= | Copy the exact worktree path to the kill ring           |
+| =P=     | =worktrunk-cleanup-preview= | Review worktrees before removal                        |
 | =D=     | =worktrunk-list-remove=    | Remove the worktree (=C-u D= passes =--force=)          |
 | =m=     | =worktrunk-list-merge=     | Merge the worktree into the default branch              |
 | =g=     | =worktrunk-list-refresh=   | Reload the worktree table (also bound via =revert-buffer=) |
 
 If the worktree that originally opened the list is removed, the buffer automatically falls back to another surviving worktree in the same repository.
+
+*** Cleanup preview
+
+Run =M-x worktrunk-cleanup-preview= or press =P= in the worktree list.
+Each row shows Git status, unpushed commits, the path and visiting buffers.
+An asterisk marks an unsaved buffer.  The unpushed count includes commits
+unreachable from any local remote-tracking ref.  The preview never fetches,
+so the count reflects the last known remote state.  With no remote-tracking
+refs, all commits count as unpushed.
+
+Press =s= to skip a row, =g= to refresh or =q= to quit.  On a =Ready= row,
+=D= asks for confirmation, rechecks the worktree and runs =wt remove= by
+path without force.  Main and current worktrees, unsaved buffers, dirty or
+locked worktrees, unpushed commits and unknown status block removal in the
+preview.  Refresh after the terminal command finishes.
 
 ** Top-level commands
 | Command                 | Description                                                        |

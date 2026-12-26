@@ -46,6 +46,7 @@ test: build
 	keg exec $(EMACS) --batch -L . -l test/$(PACKAGE_NAME)-tests.el -f cort-test-run
 
 test-e2e: build
+	keg exec $(EMACS) --batch -L . -l test/$(PACKAGE_NAME)-e2e-tests.el -f ert-run-tests-batch-and-exit
 	keg exec $(EMACS) --batch -L . -l test/$(PACKAGE_NAME)-e2e-tests.el -f cort-test-run
 
 version-check:
