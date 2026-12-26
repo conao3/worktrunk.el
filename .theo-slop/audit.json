@@ -1,0 +1,97 @@
+{
+  "base": "813fd1be81b4eeeb251c2af20592458a73bff30d",
+  "findings": [
+    {
+      "id": "SLOP-01",
+      "severity": "high",
+      "category": "bug",
+      "location": "worktrunk.el:354",
+      "summary": "The close-buffers prompt is skipped when the worktree directory still exists at process exit, which is the usual case for wt merge.",
+      "cause": "wt merge removes the worktree in the background, so the directory still exists when the terminal process exits. worktrunk--schedule-post-finish checks once at run-at-time 0, and worktrunk--prompt-close-removed-buffers returns silently because the directory is still there. README.org:39 documents this prompt for merged worktrees.",
+      "evidence": "Real wt 0.84.0, merge from the worktree root: exit 0, directory present at process exit, absent 2 s later, 0 prompts, both visiting buffers still live. wt printed \"Removing feat worktree & branch in background\".",
+      "suggested_fix": "Poll for a bounded time until the directory disappears, then prompt. Do not prompt if it survives. Add an e2e test that runs a real merge."
+    },
+    {
+      "id": "SLOP-02",
+      "severity": "medium",
+      "category": "bug",
+      "location": "worktrunk.el:727",
+      "summary": "worktrunk-merge records the current directory, not the worktree root, as the path to be removed.",
+      "cause": "default-directory is a subdirectory for any file below the root, so only buffers under that subdirectory are matched.",
+      "evidence": "Real wt, merge started in <worktree>/sub: 1 prompt, the sub/a.txt buffer was closed, the root note.txt buffer stayed live after the worktree was gone.",
+      "suggested_fix": "Resolve the worktree root before merging (for example the current item of wt list --minimal, or git rev-parse --show-toplevel)."
+    },
+    {
+      "id": "SLOP-03",
+      "severity": "medium",
+      "category": "bug",
+      "location": "worktrunk.el:304",
+      "summary": "Buffers opened through a symlink to the worktree are missed after removal.",
+      "cause": "worktrunk--buffers-in-directory runs after the directory is deleted. file-in-directory-p is then unreachable and only the literal prefix test remains.",
+      "evidence": "Real wt remove, buffer visiting <link>/note.txt: matched by worktrunk--buffers-in-directory before removal, still live after it. Control through the plain path: buffer closed.",
+      "suggested_fix": "Collect the matching buffers, or their true names, before starting the removal."
+    },
+    {
+      "id": "SLOP-04",
+      "severity": "low",
+      "category": "bug",
+      "location": "worktrunk.el:1145",
+      "summary": "The cleanup preview is not refreshed after a successful removal.",
+      "cause": "worktrunk-cleanup-remove does not bind worktrunk--origin-list-buffer, and worktrunk--schedule-post-finish only knows worktrunk-list-refresh.",
+      "evidence": "Real wt: removal exit 0, directory gone, preview still lists the row as \"Ready\".",
+      "suggested_fix": "Record the preview as the origin buffer and refresh it through revert-buffer-function."
+    },
+    {
+      "id": "SLOP-05",
+      "severity": "low",
+      "category": "bug",
+      "location": "worktrunk.el:1035",
+      "summary": "Opening a list inside a nested repository takes over the outer repository list buffer.",
+      "cause": "worktrunk-list--matches-directory-p uses path containment, so a submodule or nested clone matches the outer list before wt is asked which repository it belongs to.",
+      "evidence": "git init in <repo>/nested, then worktrunk-list there: same buffer object, rows replaced by the nested repository only.",
+      "suggested_fix": "Compare the reported main worktree path after wt list rather than containment alone."
+    },
+    {
+      "id": "SLOP-06",
+      "severity": "low",
+      "category": "vacuous-test",
+      "location": "test/worktrunk-tests.el:100",
+      "summary": "worktrunk/known-backend-handlers only asserts fboundp for four private functions (4 of 55 unit cases).",
+      "cause": "worktrunk/terminal-switch and worktrunk/vterm-and-eat-backends call all four handlers and would fail if any were missing.",
+      "evidence": "Static reading of both suites. No deletion was performed in Stage 1.",
+      "suggested_fix": "Delete the deftest; the unit count goes from 55 to 51."
+    },
+    {
+      "id": "SLOP-07",
+      "severity": "low",
+      "category": "dead-code",
+      "location": "worktrunk.el:632",
+      "summary": "worktrunk--branch-names has no caller in worktrunk.el.",
+      "cause": "worktrunk--read-branch calls worktrunk--branch-candidates directly, so only the tests use this wrapper.",
+      "evidence": "A search for every definition name found no other reference in worktrunk.el; the callers are in test/worktrunk-tests.el and test/worktrunk-e2e-tests.el.",
+      "suggested_fix": "Remove the wrapper and map car over worktrunk--branch-candidates in the tests."
+    }
+  ],
+  "reviewed_and_kept": [
+    {
+      "location": "test/worktrunk-tests.el:636",
+      "reason": "Victim process: exec sleep 10 is killed when shell-mode-hook signals."
+    },
+    {
+      "location": "test/worktrunk-tests.el:902",
+      "reason": "Victim process: exec sleep 20 is killed with its terminal buffer."
+    },
+    {
+      "location": "test/worktrunk-tests.el:682",
+      "reason": "sleep 0.1 keeps wt alive until the test selects another window; needed for ordering."
+    },
+    {
+      "location": "test/worktrunk-tests.el:518 and :546",
+      "reason": "sleep 0.05 makes the fake backends exit after the package installs its sentinel; needed for the async path."
+    },
+    {
+      "location": "test/worktrunk-tests.el:601",
+      "reason": "Overlaps the first terminal-edge-cases test but uses the public comint hook; kept."
+    }
+  ]
+}

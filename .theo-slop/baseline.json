@@ -1,0 +1,84 @@
+{
+  "base": "813fd1be81b4eeeb251c2af20592458a73bff30d",
+  "environment": {
+    "emacs": "31.1",
+    "wt": "0.84.0",
+    "vcpus": 4,
+    "shell": "nix develop",
+    "uid": 0
+  },
+  "method": "Ten sequential repetitions per suite, in scratch copies after one keg install and keg build. The unit and e2e_ert loops ran side by side; the e2e_cort loop ran beside one lint and one version-check. Wall times therefore include mild contention.",
+  "suites": {
+    "unit": {
+      "command": "keg exec emacs --batch -L . -l test/worktrunk-tests.el -f cort-test-run",
+      "tests": 55,
+      "repetitions": 10,
+      "nonzero_exits": 0,
+      "flakes": 0,
+      "wall_ms": [
+        1411,
+        1323,
+        1352,
+        1396,
+        1387,
+        1458,
+        1442,
+        1389,
+        1381,
+        1366
+      ],
+      "median_ms": 1388.0,
+      "min_ms": 1323,
+      "max_ms": 1458
+    },
+    "e2e_ert": {
+      "command": "keg exec emacs --batch -L . -l test/worktrunk-e2e-tests.el -f ert-run-tests-batch-and-exit",
+      "tests": 4,
+      "repetitions": 10,
+      "nonzero_exits": 0,
+      "flakes": 0,
+      "wall_ms": [
+        1579,
+        1391,
+        1457,
+        1343,
+        1461,
+        1469,
+        1392,
+        1429,
+        1521,
+        1415
+      ],
+      "median_ms": 1443.0,
+      "min_ms": 1343,
+      "max_ms": 1579
+    },
+    "e2e_cort": {
+      "command": "keg exec emacs --batch -L . -l test/worktrunk-e2e-tests.el -f cort-test-run",
+      "tests": 6,
+      "repetitions": 10,
+      "nonzero_exits": 0,
+      "flakes": 0,
+      "wall_ms": [
+        1988,
+        1999,
+        1941,
+        1912,
+        1961,
+        1853,
+        1885,
+        1843,
+        1851,
+        1818
+      ],
+      "median_ms": 1898.5,
+      "min_ms": 1818,
+      "max_ms": 1999
+    }
+  },
+  "other_checks": {
+    "keg build": 0,
+    "keg lint": 0,
+    "make version-check": 0
+  }
+}

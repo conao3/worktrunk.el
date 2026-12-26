@@ -1,0 +1,39 @@
+# Public API surface of worktrunk.el at 813fd1be81b4eeeb251c2af20592458a73bff30d
+defgroup worktrunk
+defface worktrunk-status-clean
+defface worktrunk-status-dirty
+defface worktrunk-status-conflicted
+defface worktrunk-status-operation
+defface worktrunk-status-locked
+defface worktrunk-status-prunable
+defface worktrunk-current
+defcustom worktrunk-executable
+defcustom worktrunk-terminal-backend
+defcustom worktrunk-buffer-name-function
+defcustom worktrunk-after-switch-function
+defun worktrunk-default-buffer-name (subcommand)
+defun worktrunk-switch (branch &optional create base) [autoload] [command]
+defun worktrunk-create (branch &optional base) [autoload] [command]
+defun worktrunk-remove (branch &optional force) [autoload] [command]
+defun worktrunk-merge (&optional target) [autoload] [command]
+defun worktrunk-step-commit () [autoload] [command]
+defun worktrunk-step-squash () [autoload] [command]
+defun worktrunk-step-rebase () [autoload] [command]
+defun worktrunk-step-push () [autoload] [command]
+defun worktrunk-step-diff () [autoload] [command]
+defvar worktrunk-list-mode-map
+define-derived-mode worktrunk-list-mode
+defun worktrunk-list-refresh (&optional _ignore-auto _noconfirm) [command]
+defun worktrunk-list-switch () [command]
+defun worktrunk-list-create () [command]
+defun worktrunk-list-find-file () [command]
+defun worktrunk-list-copy-path () [command]
+defun worktrunk-list-remove (&optional force) [command]
+defun worktrunk-list-merge () [command]
+defun worktrunk-list () [autoload] [command]
+defun worktrunk-cleanup-refresh (&optional _ignore-auto _noconfirm) [command]
+defun worktrunk-cleanup-remove () [command]
+defvar worktrunk-cleanup-mode-map
+define-derived-mode worktrunk-cleanup-mode
+defun worktrunk-cleanup-preview () [autoload] [command]
+provide worktrunk
