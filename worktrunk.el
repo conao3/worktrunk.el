@@ -295,55 +295,93 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
 (defvar worktrunk--pending-removed-path nil
   "Worktree directory path expected to be removed by the current command.")
 
-(defun worktrunk--path-in-directory-p (file directory)
-  "Return non-nil when FILE lies inside or equals DIRECTORY."
-  (when (and (worktrunk--local-absolute-path-p file)
-             (worktrunk--local-absolute-path-p directory))
-    (let ((dir (file-name-as-directory directory))
-          (target (file-name-as-directory file)))
-      (or (string-prefix-p dir target)
-          (let ((file-name-handler-alist nil))
-            (and (file-directory-p dir)
-                 (file-in-directory-p file dir)))))))
+(defconst worktrunk--removal-poll-interval 0.25
+  "Seconds between checks for a worktree that wt removes in the background.")
 
-(defun worktrunk--buffers-in-directory (directory)
-  "Return live file or Dired buffers visiting paths under DIRECTORY."
-  (let ((dir (file-name-as-directory directory))
-        result)
-    (dolist (buf (buffer-list))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (let ((target (or buffer-file-name
-                            (and (derived-mode-p 'dired-mode)
-                                 (or (and (stringp dired-directory) dired-directory)
-                                     default-directory)))))
-            (when (and (stringp target)
-                       (not (string-match-p "\0" target))
-                       (not (worktrunk--file-name-quoted-p target))
-                       (not (file-remote-p target)))
-              (let ((expanded (ignore-errors (expand-file-name target))))
-                (when (and expanded
-                           (worktrunk--path-in-directory-p expanded dir))
-                  (push buf result))))))))
-    (nreverse result)))
+(defconst worktrunk--removal-timeout 30
+  "Seconds to wait for a worktree that wt removes in the background.")
 
-(defun worktrunk--prompt-close-removed-buffers (directory)
-  "Prompt to kill buffers visiting removed worktree DIRECTORY."
-  (when (and (worktrunk--local-absolute-path-p directory)
-             (let ((file-name-handler-alist nil))
-               (not (file-directory-p directory))))
-    (when-let* ((buffers (worktrunk--buffers-in-directory directory)))
-      (when (yes-or-no-p
-             (format "Close %d buffer%s visiting removed worktree %s? "
-                     (length buffers)
-                     (if (= (length buffers) 1) "" "s")
-                     directory))
-        (dolist (buf buffers)
-          (when (buffer-live-p buf)
-            (kill-buffer buf)))))))
+(defun worktrunk--visited-path (buffer)
+  "Return the expanded local file or Dired path visited by BUFFER, or nil."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let ((target (or buffer-file-name
+                        (and (derived-mode-p 'dired-mode)
+                             (or (and (stringp dired-directory) dired-directory)
+                                 default-directory)))))
+        (when (and (stringp target)
+                   (not (string-match-p "\0" target))
+                   (not (worktrunk--file-name-quoted-p target))
+                   (not (file-remote-p target)))
+          (let ((expanded (ignore-errors (expand-file-name target))))
+            (and (worktrunk--local-absolute-path-p expanded) expanded)))))))
 
-(defun worktrunk--schedule-post-finish (list-buffer removed-path)
-  "Refresh LIST-BUFFER and offer closing buffers for REMOVED-PATH."
+(defun worktrunk--visiting-buffers ()
+  "Return a list of (BUFFER PATH TRUENAME) for buffers visiting local paths."
+  (seq-keep (lambda (buffer)
+              (when-let* ((path (worktrunk--visited-path buffer))
+                          (truename (let ((file-name-handler-alist nil))
+                                      (or (ignore-errors (file-truename path)) path))))
+                (list buffer path truename)))
+            (buffer-list)))
+
+(defun worktrunk--buffers-in-directory (directory &optional visiting)
+  "Return live file or Dired buffers visiting paths under DIRECTORY.
+VISITING is the result of `worktrunk--visiting-buffers', which callers
+checking several directories compute once."
+  (when (worktrunk--local-absolute-path-p directory)
+    (let* ((visiting (or visiting (worktrunk--visiting-buffers)))
+           (file-name-handler-alist nil)
+           (dir (file-name-as-directory directory))
+           ;; Symbolic links are followed only while DIRECTORY exists.
+           (true-dir (and (file-directory-p dir)
+                          (file-name-as-directory (file-truename dir)))))
+      (seq-keep (pcase-lambda (`(,buffer ,path ,truename))
+                  (and (or (string-prefix-p dir (file-name-as-directory path))
+                           (and true-dir
+                                (string-prefix-p
+                                 true-dir (file-name-as-directory truename))))
+                       buffer))
+                visiting))))
+
+(defun worktrunk--removed-buffers (directory recorded)
+  "Return buffers to close for the removed worktree DIRECTORY.
+RECORDED is an alist from buffer to the path it visited under DIRECTORY
+before the removal."
+  (seq-union (seq-keep (pcase-lambda (`(,buffer . ,path))
+                         (and (equal path (worktrunk--visited-path buffer))
+                              buffer))
+                       recorded)
+             (worktrunk--buffers-in-directory directory)
+             #'eq))
+
+(defun worktrunk--prompt-close-removed-buffers (directory recorded deadline)
+  "Prompt to kill buffers visiting removed worktree DIRECTORY.
+RECORDED is as in `worktrunk--removed-buffers'.  While DIRECTORY still
+exists or the minibuffer is busy, check again later until the time
+DEADLINE.  Never prompt when DIRECTORY survives."
+  (when (worktrunk--local-absolute-path-p directory)
+    (let ((exists (let ((file-name-handler-alist nil))
+                    (file-directory-p directory))))
+      (if (and (or exists (active-minibuffer-window))
+               (< (float-time) deadline))
+          (run-at-time worktrunk--removal-poll-interval nil
+                       #'worktrunk--prompt-close-removed-buffers
+                       directory recorded deadline)
+        (when-let* ((buffers (and (not exists)
+                                  (worktrunk--removed-buffers directory recorded))))
+          (when (yes-or-no-p
+                 (format "Close %d buffer%s visiting removed worktree %s? "
+                         (length buffers)
+                         (if (= (length buffers) 1) "" "s")
+                         directory))
+            (dolist (buf buffers)
+              (when (buffer-live-p buf)
+                (kill-buffer buf)))))))))
+
+(defun worktrunk--schedule-post-finish (list-buffer removed-path recorded)
+  "Refresh LIST-BUFFER and offer closing buffers for REMOVED-PATH.
+RECORDED is as in `worktrunk--removed-buffers'."
   (when (buffer-live-p list-buffer)
     (condition-case err
         (with-current-buffer list-buffer
@@ -352,7 +390,9 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
        (message "Could not refresh Worktrunk list: %s"
                 (error-message-string err)))))
   (when removed-path
-    (run-at-time 0 nil #'worktrunk--prompt-close-removed-buffers removed-path)))
+    (run-at-time 0 nil #'worktrunk--prompt-close-removed-buffers
+                 removed-path recorded
+                 (+ (float-time) worktrunk--removal-timeout))))
 
 (defun worktrunk--resolve-removed-path (target)
   "Resolve local worktree path for TARGET before removal, if known."
@@ -377,6 +417,9 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
          (origin-list (and (buffer-live-p worktrunk--origin-list-buffer)
                            worktrunk--origin-list-buffer))
          (removed-path worktrunk--pending-removed-path)
+         (recorded (when removed-path
+                     (mapcar (lambda (buf) (cons buf (worktrunk--visited-path buf)))
+                             (worktrunk--buffers-in-directory removed-path))))
          (handler (alist-get worktrunk-terminal-backend
                              '((shell . worktrunk--run-shell)
                                (term . worktrunk--run-term)
@@ -416,6 +459,7 @@ Signal `user-error' with EMPTY-MESSAGE when invalid."
                               proc event sentinel subcommand directive)))))
             (process-put process 'worktrunk-origin-list origin-list)
             (process-put process 'worktrunk-removed-path removed-path)
+            (process-put process 'worktrunk-removed-buffers recorded)
             (with-current-buffer buffer
               (setq-local worktrunk--directive-file directive)
               (add-hook 'kill-buffer-hook #'worktrunk--cancel-terminal nil t))
@@ -509,7 +553,8 @@ the selected, non-dedicated window; otherwise just report DESTINATION."
               (worktrunk--after-switch buffer destination))))
         (worktrunk--schedule-post-finish
          (process-get process 'worktrunk-origin-list)
-         (process-get process 'worktrunk-removed-path)))))))
+         (process-get process 'worktrunk-removed-path)
+         (process-get process 'worktrunk-removed-buffers)))))))
 
 (defun worktrunk--run-shell (buffer program args)
   "Run PROGRAM with ARGS in the `shell-mode' BUFFER."
@@ -629,11 +674,6 @@ WITH-BRANCHES and WITH-REMOTES are forwarded to `worktrunk--worktrees'."
             (push (cons name annotation) candidates)))))
     (nreverse candidates)))
 
-(defun worktrunk--branch-names (&optional with-branches with-remotes)
-  "Return branch names reported by wt list.
-WITH-BRANCHES and WITH-REMOTES are forwarded to `worktrunk--worktrees'."
-  (mapcar #'car (worktrunk--branch-candidates with-branches with-remotes)))
-
 (defun worktrunk--read-branch (prompt &optional with-branches with-remotes default)
   "Read a branch name with completion using PROMPT.
 WITH-BRANCHES and WITH-REMOTES toggle additional listings.  DEFAULT
@@ -712,6 +752,22 @@ removal asks for confirmation first."
     (when force (setq args (cons "--force" args)))
     (apply #'worktrunk--run-in-terminal "remove" args)))
 
+(defun worktrunk--current-root ()
+  "Return the root of the worktree containing the current directory.
+Fall back to the current directory when Git cannot determine it."
+  (let* ((directory (worktrunk--current-directory))
+         (default-directory directory)
+         (coding-system-for-read 'utf-8-unix)
+         (root (with-temp-buffer
+                 (and (executable-find "git")
+                      (eq 0 (call-process "git" nil '(t nil) nil
+                                          "rev-parse" "--show-toplevel"))
+                      (string-remove-suffix "\n" (buffer-string))))))
+    (if (and (worktrunk--local-absolute-path-p root)
+             (let ((file-name-handler-alist nil)) (file-directory-p root)))
+        (file-name-as-directory root)
+      directory)))
+
 ;;;###autoload
 (defun worktrunk-merge (&optional target)
   "Merge the current branch into TARGET.
@@ -724,7 +780,7 @@ TARGET defaults to the repository's default branch."
     (worktrunk--check-arg target "Target branch must be a nonempty string"))
   (let ((worktrunk--pending-removed-path
          (or worktrunk--pending-removed-path
-             (worktrunk--current-directory))))
+             (worktrunk--current-root))))
     (apply #'worktrunk--run-in-terminal
            "merge"
            (when target (list "--" target)))))
@@ -1029,13 +1085,11 @@ With prefix arg or non-nil FORCE, pass --force."
              (default-directory dir))
         (worktrunk-merge)))))
 
-(defun worktrunk-list--matches-directory-p (directory)
-  "Return non-nil when the current list buffer covers DIRECTORY."
+(defun worktrunk-list--matches-directories-p (directories)
+  "Return non-nil when the current list buffer shows one of DIRECTORIES."
   (and (derived-mode-p 'worktrunk-list-mode)
-       (seq-some (lambda (known)
-                   (and known
-                        (worktrunk--path-in-directory-p directory known)))
-                 (cons worktrunk-list--origin worktrunk-list--directories))))
+       (seq-intersection directories
+                         (cons worktrunk-list--origin worktrunk-list--directories))))
 
 ;;;###autoload
 (defun worktrunk-list ()
@@ -1043,59 +1097,86 @@ With prefix arg or non-nil FORCE, pass --force."
   (interactive)
   (let* ((directory (worktrunk--current-directory))
          (default-directory directory)
+         (items (worktrunk--worktrees))
+         ;; Compare reported worktrees, not containment: a nested repository
+         ;; lies inside the outer one but has its own list.
+         (directories (or (seq-keep (lambda (item)
+                                      (when-let* ((path (worktrunk--item-path item)))
+                                        (file-name-as-directory path)))
+                                    items)
+                          (list directory)))
          (buffer (seq-find (lambda (candidate)
                              (with-current-buffer candidate
-                               (worktrunk-list--matches-directory-p directory)))
+                               (worktrunk-list--matches-directories-p directories)))
                            (buffer-list))))
-    (if buffer
-        (with-current-buffer buffer
-          (setq default-directory directory)
-          (worktrunk-list-refresh))
-      (let* ((items (worktrunk--worktrees))
-             (data (cons directory items))
-             (paths (delq nil (mapcar (lambda (item)
-                                        (when-let* ((p (worktrunk--item-path item)))
-                                          (file-name-as-directory p)))
-                                      items))))
-        (setq buffer
-              (seq-find (lambda (candidate)
-                          (with-current-buffer candidate
-                            (and (derived-mode-p 'worktrunk-list-mode)
-                                 (seq-some (lambda (p)
-                                             (worktrunk-list--matches-directory-p p))
-                                           paths))))
-                        (buffer-list)))
-        (if buffer
-            (with-current-buffer buffer
-              (worktrunk-list--display data))
-          (setq buffer (generate-new-buffer "*worktrunk-list*"))
-          (with-current-buffer buffer
-            (worktrunk-list-mode)
-            (setq worktrunk-list--origin directory)
-            (worktrunk-list--display data)))))
+    (unless buffer
+      (setq buffer (generate-new-buffer "*worktrunk-list*"))
+      (with-current-buffer buffer
+        (worktrunk-list-mode)
+        (setq worktrunk-list--origin directory)))
+    (with-current-buffer buffer
+      (worktrunk-list--display (cons directory items)))
     (pop-to-buffer-same-window buffer)))
 
-(defun worktrunk--unpushed-count (path)
-  "Count commits at PATH unreachable from remote-tracking refs.
-Return nil when Git cannot determine the count."
-  (when (and (file-directory-p path) (executable-find "git"))
-    (with-temp-buffer
-      (let ((default-directory (file-name-as-directory path)))
-        (when (and (equal 0 (call-process "git" nil '(t nil) nil
-                                          "rev-list" "--count" "HEAD"
-                                          "--not" "--remotes"))
-                   (string-match-p "\\`[0-9]+\\'" (string-trim (buffer-string))))
-          (string-to-number (buffer-string)))))))
+(defconst worktrunk--git-process-limit 4
+  "Maximum number of concurrent Git processes in the cleanup preview.")
 
-(defun worktrunk--cleanup-entry (item)
-  "Build a cleanup preview row for worktree ITEM."
+(defun worktrunk--start-unpushed-count (path stderr)
+  "Start counting commits at PATH unreachable from remote-tracking refs.
+Discard error output through the buffer STDERR."
+  (let ((default-directory (file-name-as-directory path)))
+    (make-process :name "worktrunk-git" :buffer nil :stderr stderr
+                  :connection-type 'pipe :noquery t :sentinel #'ignore
+                  :command '("git" "rev-list" "--count" "HEAD" "--not" "--remotes")
+                  :filter (lambda (process string)
+                            (process-put process 'worktrunk-output
+                                         (concat (process-get process 'worktrunk-output)
+                                                 string))))))
+
+(defun worktrunk--finish-unpushed-count (process)
+  "Wait for PROCESS and return its count, or nil when Git reported none."
+  (while (or (accept-process-output process) (process-live-p process)))
+  (let ((output (string-trim (or (process-get process 'worktrunk-output) ""))))
+    (when (and (eq (process-status process) 'exit)
+               (eq 0 (process-exit-status process))
+               (string-match-p "\\`[0-9]+\\'" output))
+      (string-to-number output))))
+
+(defun worktrunk--unpushed-counts (paths)
+  "Return an alist from each of PATHS to its number of unpushed commits.
+Omit paths whose count Git cannot determine."
+  (when (executable-find "git")
+    (with-temp-buffer
+      (let ((stderr (current-buffer))
+            (queue (seq-filter #'file-directory-p paths))
+            running counts)
+        (unwind-protect
+            (while (or queue running)
+              (while (and queue (< (length running) worktrunk--git-process-limit))
+                (let ((path (pop queue)))
+                  (setq running
+                        (nconc running
+                               (list (cons path (worktrunk--start-unpushed-count
+                                                 path stderr)))))))
+              (pcase-let ((`(,path . ,process) (car running)))
+                (when-let* ((count (worktrunk--finish-unpushed-count process)))
+                  (push (cons path count) counts))
+                (pop running)))
+          (dolist (entry running)
+            (delete-process (cdr entry))))
+        counts))))
+
+(defun worktrunk--cleanup-entry (item counts visiting)
+  "Build a cleanup preview row for worktree ITEM.
+COUNTS is the result of `worktrunk--unpushed-counts' and VISITING that
+of `worktrunk--visiting-buffers'."
   (when-let* ((path (worktrunk--item-path item)))
     (let* ((tree (worktrunk--field 'worktree item))
            (branch (worktrunk--text-field 'branch item))
            (sha (worktrunk--text-field 'sha (worktrunk--field 'head item)))
            (status (worktrunk-list--status item path))
-           (count (worktrunk--unpushed-count path))
-           (buffers (worktrunk--buffers-in-directory path))
+           (count (cdr (assoc path counts)))
+           (buffers (worktrunk--buffers-in-directory path visiting))
            (modified (seq-filter #'buffer-modified-p buffers))
            (reason (cond
                     (modified "UNSAVED")
@@ -1120,7 +1201,13 @@ Return nil when Git cannot determine the count."
 
 (defun worktrunk--cleanup-entries ()
   "Collect preview entries for all local worktrees."
-  (delq nil (mapcar #'worktrunk--cleanup-entry (worktrunk--worktrees))))
+  (let* ((items (worktrunk--worktrees))
+         (counts (worktrunk--unpushed-counts
+                  (delq nil (mapcar #'worktrunk--item-path items))))
+         ;; Read buffer state last, since waiting for Git can run timers.
+         (visiting (worktrunk--visiting-buffers)))
+    (seq-keep (lambda (item) (worktrunk--cleanup-entry item counts visiting))
+              items)))
 
 (defun worktrunk-cleanup-refresh (&optional _ignore-auto _noconfirm)
   "Recheck all worktrees in the cleanup preview."

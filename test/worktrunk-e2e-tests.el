@@ -44,7 +44,8 @@
 (defun worktrunk-e2e--call-with-repo (function)
   "Call FUNCTION inside a clone whose origin has main, topic and shared.
 A second remote named upstream also has shared.  The user configuration
-of wt turns on every [list] option that would change a query."
+of wt turns on every [list] option that would change a query and skips the
+offer to set up an installed coding agent for commit messages."
   (let* ((root (file-truename (make-temp-file "worktrunk-e2e-" t)))
          (home (expand-file-name "home" root))
          (config (expand-file-name ".config/worktrunk/config.toml" home))
@@ -65,7 +66,8 @@ of wt turns on every [list] option that would change a query."
         (progn
           (make-directory (file-name-directory config) t)
           (with-temp-file config
-            (insert "[list]\njson-schema = 1\nfull = true\n"
+            (insert "skip-commit-generation-prompt = true\n"
+                    "[list]\njson-schema = 1\nfull = true\n"
                     "branches = true\nremotes = true\n"))
           (make-directory source)
           (let ((default-directory source))
@@ -130,7 +132,7 @@ of wt turns on every [list] option that would change a query."
   '((:equal
      (worktrunk-e2e--with-repo
        (list (worktrunk-e2e--rows)
-             (sort (worktrunk--branch-names t t) #'string<)))
+             (sort (mapcar #'car (worktrunk--branch-candidates t t)) #'string<)))
      '((("main" "Clean" ""))
        ("main" "origin/shared" "origin/topic"
         "upstream/main" "upstream/shared" "upstream/topic")))))
@@ -272,7 +274,7 @@ of wt turns on every [list] option that would change a query."
      (worktrunk-e2e--git "worktree" "add" "-b" "unknown" path)
      (worktrunk-cleanup-preview)
      (should (equal "Ready" (aref (worktrunk-e2e--cleanup-row path) 0)))
-     (cl-letf (((symbol-function 'worktrunk--unpushed-count) (lambda (_) nil)))
+     (cl-letf (((symbol-function 'worktrunk--unpushed-counts) (lambda (_) nil)))
        (should-error (worktrunk-cleanup-remove) :type 'user-error)
        (should (equal "Unknown" (aref (worktrunk-e2e--cleanup-row path) 0)))
        (should (file-directory-p path))))))
@@ -291,5 +293,142 @@ of wt turns on every [list] option that would change a query."
      (should (file-directory-p path))
      (should (zerop (worktrunk-e2e--finish (worktrunk-cleanup-remove))))
      (should-not (file-directory-p path)))))
+
+(defmacro worktrunk-e2e--with-close-prompts (prompts &rest body)
+  "Run BODY, accepting every question and recording its text in PROMPTS."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'yes-or-no-p)
+              (lambda (prompt) (push prompt ,prompts) t)))
+     ,@body))
+
+(defun worktrunk-e2e--wait-until (predicate)
+  "Run timers until PREDICATE returns non-nil, for at most 30 seconds."
+  (let ((deadline (+ (float-time) 30)))
+    (while (and (not (funcall predicate)) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (should (funcall predicate))))
+
+(ert-deftest worktrunk-merge-closes-buffers ()
+  ;; wt removes the merged worktree in the background after it exits.
+  (dolist (start '("" "sub/"))
+    (worktrunk-e2e--with-repo
+     (let ((path (file-name-as-directory (worktrunk-e2e--worktree "feat")))
+           prompts buffers)
+       (worktrunk-e2e--git "worktree" "add" "-b" "feat" path)
+       (make-directory (expand-file-name "sub" path))
+       (with-temp-file (expand-file-name "sub/a.txt" path) (insert "a\n"))
+       (worktrunk-e2e--git "-C" path "add" ".")
+       (worktrunk-e2e--git "-C" path "commit" "-m" "Add a")
+       (setq buffers (mapcar (lambda (name)
+                               (find-file-noselect (expand-file-name name path)))
+                             '("note.txt" "sub/a.txt")))
+       (worktrunk-e2e--with-close-prompts prompts
+         (let ((default-directory (expand-file-name start path)))
+           (should (zerop (worktrunk-e2e--finish (worktrunk-merge)))))
+         (worktrunk-e2e--wait-until (lambda () prompts)))
+       (should-not (file-directory-p path))
+       (should (equal (list (format "Close 2 buffers visiting removed worktree %s? "
+                                    path))
+                      prompts))
+       (should-not (seq-some #'buffer-live-p buffers))))))
+
+(ert-deftest worktrunk-remove-closes-symlinked-buffers ()
+  (worktrunk-e2e--with-repo
+   (let* ((path (worktrunk-e2e--worktree "linked"))
+          (link (concat path "-link"))
+          prompts buffer moved)
+     (worktrunk-e2e--git "worktree" "add" "-b" "linked" path)
+     (make-symbolic-link path link)
+     (setq buffer (find-file-noselect (expand-file-name "note.txt" link))
+           moved (generate-new-buffer "moved"))
+     (with-current-buffer moved
+       (setq buffer-file-name (expand-file-name "moved.txt" link)))
+     (worktrunk-e2e--with-close-prompts prompts
+       (let ((terminal (worktrunk-remove path)))
+         ;; A buffer that left the worktree in the meantime stays open.
+         (with-current-buffer moved
+           (setq buffer-file-name (expand-file-name "moved.txt" default-directory)))
+         (should (zerop (worktrunk-e2e--finish terminal))))
+       (worktrunk-e2e--wait-until (lambda () prompts)))
+     (should (= 1 (length prompts)))
+     (should-not (buffer-live-p buffer))
+     (should (buffer-live-p moved)))))
+
+(ert-deftest worktrunk-close-prompt-surviving-directory ()
+  (worktrunk-e2e--with-repo
+   (find-file-noselect (expand-file-name "note.txt"))
+   (let (prompts delays)
+     (worktrunk-e2e--with-close-prompts prompts
+       (cl-letf (((symbol-function 'run-at-time)
+                  (lambda (delay &rest _) (push delay delays))))
+         (worktrunk--prompt-close-removed-buffers
+          default-directory nil (+ (float-time) 60))
+         (should (equal (list worktrunk--removal-poll-interval) delays))
+         (worktrunk--prompt-close-removed-buffers default-directory nil 0)))
+     (should (= 1 (length delays)))
+     (should-not prompts))))
+
+(ert-deftest worktrunk-list-nested-repository ()
+  (dolist (nested-first '(nil t))
+    (worktrunk-e2e--with-repo
+     (let* ((outer default-directory)
+            (nested (expand-file-name "nested/" outer))
+            (open (lambda (directory)
+                    (let ((default-directory directory))
+                      (worktrunk-list)
+                      (cons (current-buffer)
+                            (mapcar #'cdar tabulated-list-entries))))))
+       (make-directory (expand-file-name "sub" nested) t)
+       (worktrunk-e2e--git "-C" nested "init" "--quiet" "-b" "main")
+       (worktrunk-e2e--git "-C" nested "commit" "--quiet" "--allow-empty" "-m" "N")
+       (let* ((order (if nested-first (list nested outer) (list outer nested)))
+              (first (funcall open (car order)))
+              (second (funcall open (cadr order))))
+         (should-not (eq (car first) (car second)))
+         (should (equal (list (directory-file-name (car order))) (cdr first)))
+         (should (equal (list (directory-file-name (cadr order))) (cdr second)))
+         (should (eq (car (if nested-first first second))
+                     (car (funcall open (expand-file-name "sub/" nested))))))))))
+
+(ert-deftest worktrunk-unpushed-counts-edge-cases ()
+  (worktrunk-e2e--with-repo
+   (let ((repo (directory-file-name default-directory))
+         (unborn (worktrunk-e2e--worktree "unborn"))
+         (trees (mapcar (lambda (n) (worktrunk-e2e--worktree (format "ahead %d" n)))
+                        (number-sequence 1 6))))
+     (worktrunk-e2e--git "init" "--quiet" unborn)
+     (seq-do-indexed
+      (lambda (path index)
+        (worktrunk-e2e--git "worktree" "add" "--detach" path)
+        (dotimes (_ (1+ index))
+          (worktrunk-e2e--git "-C" path "commit" "--allow-empty" "-m" "Ahead")))
+      trees)
+     (let* ((before (process-list))
+            (buffers (buffer-list))
+            (paths (append (list repo unborn "/nonexistent-worktrunk") trees))
+            (counts (worktrunk--unpushed-counts paths)))
+       (should (equal '(0 nil nil 1 2 3 4 5 6)
+                      (mapcar (lambda (path) (cdr (assoc path counts))) paths)))
+       (should-not (cl-set-difference (process-list) before))
+       (should-not (cl-set-difference (buffer-list) buffers))))))
+
+(ert-deftest worktrunk-buffers-in-directory-edge-cases ()
+  (worktrunk-e2e--with-repo
+   (let ((link (worktrunk-e2e--worktree "link"))
+         (repo default-directory))
+     (make-symbolic-link (directory-file-name repo) link)
+     (cl-flet ((matches (name)
+                 (with-temp-buffer
+                   (setq buffer-file-name name)
+                   (prog1 (and (memq (current-buffer)
+                                     (worktrunk--buffers-in-directory repo))
+                               t)
+                     (setq buffer-file-name nil)))))
+       (should (matches (concat repo "note.txt")))
+       (should (matches (concat link "/note.txt")))
+       (should-not (matches (concat (directory-file-name repo) "-other/note.txt")))
+       (should-not (matches (concat "/:" repo "note.txt")))
+       (should-not (matches (concat "/ssh:example.invalid:" repo "note.txt")))
+       (should-not (matches (concat repo "a\0b")))))))
 
 ;;; worktrunk-e2e-tests.el ends here

@@ -97,12 +97,6 @@
        (mapcar #'car (append tabulated-list-format nil)))
      '("Branch" "Cur" "Status" "Ahead/Behind" "Message" "HEAD" "Path"))))
 
-(cort-deftest worktrunk/known-backend-handlers
-  '((:eq (fboundp 'worktrunk--run-shell) t)
-    (:eq (fboundp 'worktrunk--run-term) t)
-    (:eq (fboundp 'worktrunk--run-vterm) t)
-    (:eq (fboundp 'worktrunk--run-eat) t)))
-
 (defmacro worktrunk-test--with-wt (script &rest body)
   "Run BODY with a fake Worktrunk executable whose shell body is SCRIPT."
   (declare (indent 1))
@@ -210,7 +204,7 @@ echo '{\"schema\":2,\"items\":[]}'"
               (append '("WORKTRUNK_LIST__FULL=true" "WORKTRUNK_LIST__JSON_SCHEMA=1")
                       process-environment)))
          (worktrunk--worktrees)
-         (worktrunk--branch-names)
+         (mapcar #'car (worktrunk--branch-candidates))
          (with-temp-buffer
            (insert-file-contents "log")
            (buffer-string))))

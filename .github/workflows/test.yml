@@ -75,7 +75,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
+      - name: Cache elsmith
+        id: elsmith-cache
+        uses: actions/cache@v5.0.5
+        with:
+          path: ~/.cache/elsmith
+          key: elsmith-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}
+      - name: Restore elsmith
+        if: steps.elsmith-cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: nix copy --no-check-sigs --from "file://$HOME/.cache/elsmith" "$(cat ~/.cache/elsmith/path)"
       - run: nix fmt -- --ci
       - run: nix flake check
       - run: nix develop --command make version-check
+      - name: Save elsmith
+        if: steps.elsmith-cache.outputs.cache-hit != 'true'
+        run: |
+          path=$(dirname "$(dirname "$(nix develop --command which elsmith)")")
+          nix copy --to "file://$HOME/.cache/elsmith?compression=zstd" "$path"
+          echo "$path" > ~/.cache/elsmith/path
       - run: nix build
