@@ -1,0 +1,91 @@
+#+title: worktrunk.el Reference
+#+author: conao3
+
+Extended usage and customization for ~worktrunk.el~. See [[file:../README.org][README.org]].
+
+refs, all commits count as unpushed.
+
+Press =s= to skip a row, =g= to refresh or =q= to quit.  On a =Ready= row,
+=D= asks for confirmation, rechecks the worktree and runs =wt remove= by
+path without force.  Main and current worktrees, unsaved buffers, dirty or
+locked worktrees, unpushed commits and unknown status block removal in the
+preview.  Refresh after the terminal command finishes.
+
+** Top-level commands
+| Command                 | Description                                                        |
+|-------------------------+--------------------------------------------------------------------|
+| =worktrunk-switch=      | Switch to a worktree by branch name (annotated with its path)      |
+| =worktrunk-create=      | Create a new branch and worktree (=wt switch --create=)            |
+| =worktrunk-remove=      | Remove a worktree (=wt remove --foreground=; =C-u= confirms, then passes =--force=) |
+| =worktrunk-merge=       | Merge the current branch into a target branch (=wt merge=)         |
+| =worktrunk-step-commit= | Run =wt step commit= in a terminal buffer                          |
+| =worktrunk-step-squash= | Run =wt step squash= in a terminal buffer                          |
+| =worktrunk-step-rebase= | Run =wt step rebase= in a terminal buffer                          |
+| =worktrunk-step-push=   | Run =wt step push= in a terminal buffer                            |
+| =worktrunk-step-diff=   | Display =wt step diff= output in a read-only =diff-mode= buffer    |
+
+A prefix argument to =worktrunk-switch= prompts to create a new branch (=--create= with an optional =--base= branch). Run all commands from a local checkout rather than a TRAMP remote buffer.
+
+** Branch and path targets
+Remote-only branches are offered with their remote name (for example, =origin/topic=). =wt switch origin/topic= creates the local branch =topic= tracking =origin/topic= together with its worktree. When several remotes have the same branch, =wt= does not pick one from the prefix: set the Git option =checkout.defaultRemote= to the remote that should win.
+
+=worktrunk-list-mode= passes the worktree path to =wt switch= and =wt remove=, which selects detached worktrees and worktrees with a branch alike. Removing by path also deletes the branch when =wt= considers it merged, exactly as removing by branch name does.
+
+** =wt= configuration
+List queries ignore =json-schema=, =full=, =branches=, and =remotes= in the =[list]= section of the =wt= user configuration, so CI lookups and extra rows never slow down or widen them. Branch completion uses =wt list --minimal=, which skips working tree status.
+
+* Customize
+** =worktrunk-executable=
+Path or name of the =wt= binary. Defaults to ="wt"=.
+
+** =worktrunk-terminal-backend=
+Terminal implementation used to run interactive =wt= subcommands.
+
+| Value    | Mode used    | Notes                                |
+|----------+--------------+--------------------------------------|
+| ='shell= | =shell-mode= | Default. No external dependencies.   |
+| ='term=  | =term-mode=  | Built-in terminal emulator.          |
+| ='vterm= | =vterm-mode= | Requires the =vterm= package.        |
+| ='eat=   | =eat-mode=   | Requires the =eat= package.          |
+
+External packages are loaded on demand and signal a =user-error= when unavailable.
+
+#+begin_src emacs-lisp
+  (setopt worktrunk-terminal-backend 'vterm)
+#+end_src
+
+** =worktrunk-after-switch-function=
+Function called with the worktree directory after a successful =wt switch=.
+
+| Value                      | Effect                                                   |
+|----------------------------+----------------------------------------------------------|
+| =#'dired=                  | Default. Open the worktree in Dired.                     |
+| =#'project-switch-project= | Choose a project command to run in the worktree.         |
+| =nil=                      | Keep showing the terminal buffer.                        |
+| Any other function         | Called with one argument, the worktree directory.        |
+
+The function runs only while the terminal buffer is still shown in the selected, non-dedicated window. If you have moved to another window, your layout stays untouched: the terminal buffer's =default-directory= is updated and a message reports the destination.
+
+#+begin_src emacs-lisp
+  (setopt worktrunk-after-switch-function #'project-switch-project)
+#+end_src
+
+** =worktrunk-buffer-name-function=
+Function returning the terminal buffer name for a subcommand. Called with one string argument (the =wt= subcommand). Defaults to =worktrunk-default-buffer-name=, which formats =*worktrunk SUBCOMMAND*=.
+
+* Information
+** Community
+Feedback, bug reports, and pull requests are welcome via GitHub Issues. You can also join the [[https://conao3-support.slack.com/join/shared_invite/enQtNjUzMDMxODcyMjE1LWUwMjhiNTU3Yjk3ODIwNzAxMTgwOTkxNmJiN2M4OTZkMWY0NjI4ZTg4MTVlNzcwNDY2ZjVjYmRiZmJjZDU4MDE][Slack workspace]] or support the author on [[https://www.patreon.com/conao3][Patreon]].
+
+** Contribution
+Development uses [[https://nixos.org][Nix]] and [[https://github.com/conao3/keg.el][keg.el]].
+
+#+begin_src shell
+  nix develop -c make check         # Run build, lint, tests, wt end-to-end tests, and elsmith version-check
+  nix fmt -- --ci                   # Verify Nix formatting
+  nix build --no-link               # Build the Emacs package derivation
+#+end_src
+
+Without Nix, install =keg.el= directly:
+
+#+begin_src shell
