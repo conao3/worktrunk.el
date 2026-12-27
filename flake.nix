@@ -57,7 +57,7 @@
             pkgs.jq
             pkgs.worktrunk
             inputs.keg.packages.${system}.default
-            (inputs.elsmith.packages.${system}.default.overrideAttrs { doCheck = false; })
+            (inputs.elsmith.packages.${system}.default.overrideAttrs {doCheck = false;})
           ];
         };
 
