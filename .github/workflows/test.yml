@@ -81,7 +81,7 @@ jobs:
           restore-prefixes-first-match: nix-${{ runner.os }}-
       - name: Cache elsmith
         id: elsmith-cache
-        uses: actions/cache@v5.0.5
+        uses: actions/cache@v6.1.0
         with:
           path: ~/.cache/elsmith
           key: elsmith-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}
