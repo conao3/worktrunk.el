@@ -75,7 +75,7 @@ Function returning the terminal buffer name for a subcommand. Called with one st
 
 * Information
 ** Community
-Feedback, bug reports, and pull requests are welcome via GitHub Issues. You can also join the [[https://conao3-support.slack.com/join/shared_invite/enQtNjUzMDMxODcyMjE1LWUwMjhiNTU3Yjk3ODIwNzAxMTgwOTkxNmJiN2M4OTZkMWY0NjI4ZTg4MTVlNzcwNDY2ZjVjYmRiZmJjZDU4MDE][Slack workspace]] or support the author on [[https://www.patreon.com/conao3][Patreon]].
+Feedback, bug reports, and pull requests are welcome via GitHub Issues.
 
 ** Contribution
 Development uses [[https://nixos.org][Nix]] and [[https://github.com/conao3/keg.el][keg.el]].
